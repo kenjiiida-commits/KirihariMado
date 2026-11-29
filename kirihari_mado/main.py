@@ -1377,14 +1377,27 @@ class MainWindow(QMainWindow):
         if d.exec() != QDialog.DialogCode.Accepted:
             return
         out = os.path.join(RIG_ROOT, new_uid())
+        from PySide6.QtWidgets import QProgressDialog
+        prog = QProgressDialog("口パク・まばたきの絵を作っています…", None, 0, 9, self)
+        prog.setWindowTitle(APP_NAME)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+        QApplication.processEvents()
+
+        def step(n):
+            prog.setValue(n)
+            QApplication.processEvents()   # 画面が「応答なし」にならないように
+
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            make_frames(c.path, d.result_rects, out, d.result_color)
+            make_frames(c.path, d.result_rects, out, d.result_color, progress=step)
         except Exception as ex:
             QMessageBox.warning(self, APP_NAME, f"作れませんでした：\n{ex}")
             return
         finally:
             QApplication.restoreOverrideCursor()
+            prog.close()
         self.push_undo()
         c.rig, c.rig_dir = d.result_rects, out
         c.blink, c.blink_every = d.blink.isChecked(), d.every.value()

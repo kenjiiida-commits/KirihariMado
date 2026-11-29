@@ -62,13 +62,33 @@ def _fill_skin(p, r, color, top_frac=1.0):
     p.fillPath(path, color)
 
 
-def make_frames(src_path, rects, outdir, mouth_color="#7a1f2e", lid=True):
+def make_frames(src_path, rects, outdir, mouth_color="#7a1f2e", lid=True, progress=None):
     """口 3 段階 × 目 3 段階 = 9 枚の絵を作る → {(口, 目): ファイル}"""
-    base = QImage(src_path).convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    base = QImage(src_path)
     if base.isNull():
         raise ValueError("絵を読み込めませんでした")
-    a = _arr(base)
+    imgs = render_frames(base, rects, mouth_color)
     os.makedirs(outdir, exist_ok=True)
+    out = {}
+    for key, img in imgs.items():
+        f = os.path.join(outdir, f"m{key[0]}_e{key[1]}.png")
+        # 圧縮を弱めにして速く保存する（強い圧縮は大きな絵だと何秒もかかる）
+        if not img.save(f, "PNG", 95):
+            raise ValueError(f"保存できませんでした：{f}")
+        out[key] = f
+        if progress:
+            progress(len(out))
+    return out
+
+
+def render_frames(base: QImage, rects, mouth_color="#7a1f2e", scale=1.0):
+    """9 枚の絵をメモリの上だけで作る → {(口, 目): QImage}。scale < 1 なら縮小して作る（見本用）"""
+    if scale != 1.0:
+        base = base.scaled(max(1, int(base.width() * scale)), max(1, int(base.height() * scale)),
+                           Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        rects = {k: tuple(v * scale for v in r) for k, r in rects.items()}
+    base = base.convertToFormat(QImage.Format.Format_ARGB32_Premultiplied)
+    a = _arr(base)
     skin = {k: _border_color(a, rects[k]) for k in rects}
     lash = {k: _dark_color(a, rects[k]) for k in ("le", "re") if k in rects}
     out = {}
@@ -118,9 +138,7 @@ def make_frames(src_path, rects, outdir, mouth_color="#7a1f2e", lid=True):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawPath(mouth)
             p.end()
-            f = os.path.join(outdir, f"m{m}_e{e}.png")
-            img.save(f, "PNG")
-            out[(m, e)] = f
+            out[(m, e)] = img
     return out
 
 
@@ -299,12 +317,18 @@ class RigDialog(QDialog):
         lay.addLayout(right, 2)
 
         self.frames = {}
-        self.workdir = os.path.join(RIG_ROOT, "_preview_" + cast.uid)
+        self.base = img
+        # 見本は小さい絵で作る（大きな絵のままだと、囲むたびに数秒止まる）
+        self.pscale = min(1.0, 900 / max(1, img.height()), 600 / max(1, img.width()))
+        self.later = QTimer(self)
+        self.later.setSingleShot(True)
+        self.later.setInterval(120)
+        self.later.timeout.connect(self.rebuild)
         self.anim = QTimer(self)
         self.anim.setInterval(33)
         self.anim.timeout.connect(self.tick)
         self.t = 0.0
-        self.mcolor.valueChanged.connect(self.rebuild)
+        self.mcolor.valueChanged.connect(lambda *_: self.later.start())
         self.set_part(len([k for k, *_ in PARTS if k in self.canvas.rects]) % len(PARTS))
         self.rebuild()
 
@@ -322,7 +346,7 @@ class RigDialog(QDialog):
             self.step.setText("✅ 3 つとも囲めました。右の見本を見て、ずれていたら囲み直してください")
         else:
             self.set_part(self.canvas.part)
-        self.rebuild()
+        self.later.start()
 
     def rebuild(self):
         if not all(k in self.canvas.rects for k, *_ in PARTS):
@@ -331,13 +355,15 @@ class RigDialog(QDialog):
             self.anim.stop()
             return
         try:
-            self.frames = make_frames(self.cast.path, self.canvas.rects, self.workdir,
-                                      self.MOUTH_COLORS[self.mcolor.value()])
+            if self.base.isNull():
+                raise ValueError("絵を読み込めませんでした")
+            imgs = render_frames(self.base, self.canvas.rects, self.MOUTH_COLORS[self.mcolor.value()], self.pscale)
         except Exception as e:
             self.preview.setText(f"作れませんでした：{e}")
             return
-        self._pms = {k: QPixmap(v).scaled(300, 400, Qt.AspectRatioMode.KeepAspectRatio,
-                                          Qt.TransformationMode.SmoothTransformation) for k, v in self.frames.items()}
+        self._pms = {k: QPixmap.fromImage(v).scaled(300, 400, Qt.AspectRatioMode.KeepAspectRatio,
+                                                    Qt.TransformationMode.SmoothTransformation)
+                     for k, v in imgs.items()}
         self.ok.setEnabled(True)
         self.anim.start()
 
@@ -357,4 +383,5 @@ class RigDialog(QDialog):
 
     def done(self, r):
         self.anim.stop()
+        self.later.stop()
         super().done(r)

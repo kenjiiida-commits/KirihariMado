@@ -44,7 +44,7 @@ Windows から Ubuntu に来た人が、迷わず「切って・貼って・テ�
 ## インストール
 
 ```bash
-sudo apt install ./kirihari-mado_0.11.2_all.deb
+sudo apt install ./kirihari-mado_0.11.3_all.deb
 ```
 
 アプリ一覧の「きりはり窓」から起動できます。
