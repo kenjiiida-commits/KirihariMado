@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize
-from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QColorDialog, QComboBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, __version__
 from .media import (AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, VOICE_EXT, ext, fmt_time,
                     probe, tools_ok, voicevox_text)
+from .bgremove import has_transparent_edge, output_path, remove_bg
 from .analysis import MODES, MediaCache, detect_args, keep_segments, parse_detect
 from .model import RESOLUTIONS, Chara, Clip, Project, Telop, Voice, new_uid
 from .preview import Engine, PreviewView
@@ -136,6 +137,85 @@ class SilenceDialog(QDialog):
 
     def values(self):
         return MODES[self.mode.currentIndex()], self.noise.value(), self.min_dur.value(), self.pad.value()
+
+
+class BgRemoveDialog(QDialog):
+    """背景を透明にする：前と後を見比べながら調整"""
+
+    def __init__(self, parent, path):
+        super().__init__(parent)
+        self.setWindowTitle("背景を透明にする")
+        self.src = QImage(path)
+        self.result = None
+        l = QVBoxLayout(self)
+        l.addWidget(note_label("右側の「透明にした後」を見ながら、スライダーで消す強さを調整してください。\n"
+                               "市松模様やみどり色の所が、透明になる所です。"))
+        row = QHBoxLayout()
+        self.before = QLabel()
+        self.after = QLabel()
+        for lab, title in ((self.before, "元の絵"), (self.after, "透明にした後")):
+            box = QVBoxLayout()
+            box.addWidget(QLabel(title), alignment=Qt.AlignmentFlag.AlignHCenter)
+            lab.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            lab.setMinimumSize(300, 420)
+            box.addWidget(lab, 1)
+            row.addLayout(box)
+        l.addLayout(row, 1)
+        f = QFormLayout()
+        self.tol = QSlider(Qt.Orientation.Horizontal)
+        self.tol.setRange(5, 150)
+        self.tol.setValue(40)
+        tr = QHBoxLayout()
+        tr.addWidget(QLabel("弱い"))
+        tr.addWidget(self.tol, 1)
+        tr.addWidget(QLabel("強い"))
+        self.holes = QCheckBox("腕と体のすき間など、囲まれた所の背景も消す（目の白い所が消えることもあります）")
+        self.holes.setStyleSheet("")
+        f.addRow("消す強さ", tr)
+        f.addRow("", self.holes)
+        self.green = QCheckBox("みどり色の上で確かめる")
+        f.addRow("", self.green)
+        l.addLayout(f)
+        bb = QDialogButtonBox()
+        ok = bb.addButton("✔ この絵を使う", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok.setDefault(True)
+        bb.addButton("やめる", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        l.addWidget(bb)
+        self.timer = QTimer(self)
+        self.timer.setSingleShot(True)
+        self.timer.setInterval(150)
+        self.timer.timeout.connect(self.update_preview)
+        self.tol.valueChanged.connect(self.timer.start)
+        self.holes.toggled.connect(self.timer.start)
+        self.green.toggled.connect(self.update_preview)
+        self.resize(760, 640)
+        self.before.setPixmap(QPixmap.fromImage(self.src).scaled(
+            300, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        self.update_preview()
+
+    def settings(self):
+        return self.tol.value(), self.holes.isChecked()
+
+    def update_preview(self):
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self.result = remove_bg(self.src, *self.settings())
+        finally:
+            QApplication.restoreOverrideCursor()
+        sm = self.result.scaled(300, 420, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        canvas = QImage(sm.size(), QImage.Format.Format_RGB32)
+        p = QPainter(canvas)
+        if self.green.isChecked():
+            canvas.fill(QColor("#3fae5a"))
+        else:
+            for y in range(0, sm.height(), 12):
+                for x in range(0, sm.width(), 12):
+                    p.fillRect(x, y, 12, 12, QColor("#cfcfcf") if (x // 12 + y // 12) % 2 else QColor("#ffffff"))
+        p.drawImage(0, 0, sm)
+        p.end()
+        self.after.setPixmap(QPixmap.fromImage(canvas))
 
 
 class MainWindow(QMainWindow):
@@ -593,9 +673,10 @@ class MainWindow(QMainWindow):
         f.addRow("口パクの感度", se)
         l.addLayout(f)
         l.addWidget(note_label(
-            "背景が透明な PNG がおすすめです。口を開けた絵が無いときは、しゃべっている間ぴょこぴょこ動きます。\n"
-            "ずんだもんの立ち絵は PSD 形式のものが多いので、口を閉じた絵・開けた絵を PNG で書き出して使ってください"
-            "（立ち絵・キャラクターの利用規約も確認してください）。"))
+            "生成 AI の絵は「白い背景」などの単色で作ると、🪄で背景をきれいに消せます。\n"
+            "口を開けた絵が無いときは、しゃべっている間ぴょこぴょこ動きます。"
+            "口パクさせたいときは、閉じた絵をコピーして口だけ描き替えると、ずれずに作れます。"))
+        l.addWidget(big_button("🪄 背景を透明にする", self.chara_transparent))
         l.addWidget(big_button("▶ 声の所から再生して確認", self.play_first_voice))
         l.addWidget(big_button("🗑 立ち絵を外す", self.delete_selected))
         l.addStretch()
@@ -769,7 +850,7 @@ class MainWindow(QMainWindow):
             elif kind == "chara":
                 ch = obj
                 self.ch_close.setText(os.path.basename(ch.path))
-                self.ch_open.setText(os.path.basename(ch.path_open) if ch.path_open else "（なし：ぴょこぴょこ動きます）")
+                self.ch_open.setText(os.path.basename(ch.path_open) if ch.path_open else "（なし）")
                 self.ch_pos.setCurrentIndex({"right": 0, "left": 1, "center": 2}.get(ch.position, 0))
                 self.ch_size.setValue(int(round(ch.size * 100)))
                 self.ch_size_label.setText(f"{self.ch_size.value()}%")
@@ -989,6 +1070,10 @@ class MainWindow(QMainWindow):
             if r == QMessageBox.StandardButton.Yes:
                 path_open, _ = QFileDialog.getOpenFileName(self, "立ち絵：口を開けた絵を選ぶ",
                                                            os.path.dirname(path), IMAGE_FILTER)
+        res = self.make_transparent(path, path_open, ask=True)
+        if res is None:
+            return
+        path, path_open = res
         self.push_undo()
         old = self.proj.chara
         self.proj.chara = Chara(path=path, path_open=path_open or "", position=old.position,
@@ -996,10 +1081,64 @@ class MainWindow(QMainWindow):
         self.select("chara", 0)
         self.after_change()
 
+    def make_transparent(self, path, path_open=None, ask=True):
+        """背景が透明でなければ、透明にした PNG を作る。戻り値 (path, path_open)、やめたら None"""
+        img = QImage(path)
+        if img.isNull():
+            QMessageBox.warning(self, APP_NAME, "画像を読み込めませんでした。")
+            return None
+        if ask:
+            if has_transparent_edge(img):
+                return path, path_open
+            r = QMessageBox.question(
+                self, APP_NAME, "この絵は背景が透明ではありません。\n背景を自動で消して、立ち絵にしますか？\n"
+                "（生成 AI で白い背景などで作った絵に向いています）",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if r != QMessageBox.StandardButton.Yes:
+                return path, path_open
+        dlg = BgRemoveDialog(self, path)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return path, path_open
+        tol, holes = dlg.settings()
+        outs = []
+        try:
+            out = output_path(path)
+            dlg.result.save(out, "PNG")
+            outs.append(out)
+            if path_open:
+                oi = QImage(path_open)
+                if not oi.isNull() and not has_transparent_edge(oi):
+                    o2 = output_path(path_open)
+                    remove_bg(oi, tol, holes).save(o2, "PNG")
+                    path_open = o2
+                    outs.append(o2)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"保存できませんでした：\n{e}")
+            return None
+        self.flash_hint("背景を透明にした絵を保存しました：" + "、".join(os.path.basename(o) for o in outs))
+        return outs[0], path_open
+
+    def chara_transparent(self):
+        ch = self.proj.chara
+        if not ch.path:
+            return
+        res = self.make_transparent(ch.path, ch.path_open, ask=False)
+        if res is None or res == (ch.path, ch.path_open):
+            return
+        self.push_undo()
+        ch.path, ch.path_open = res[0], res[1] or ""
+        self.after_change()
+
     def pick_chara_image(self, attr):
         path, _ = QFileDialog.getOpenFileName(self, "画像を選ぶ", self._last_dir("chara"), IMAGE_FILTER)
         if path:
             self._remember_dir("chara", path)
+            img = QImage(path)
+            if not img.isNull() and not has_transparent_edge(img):
+                res = self.make_transparent(path, None, ask=True)
+                if res is None:
+                    return
+                path = res[0]
             self.set_chara_attr(attr, path)
 
     def set_chara_attr(self, attr, value):
