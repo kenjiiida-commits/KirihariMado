@@ -76,6 +76,30 @@ class Chara:
     sens: int = 5                # 口パクの感度 1〜10
 
 
+@dataclass
+class Thumb:
+    """YouTube のサムネイル"""
+    bg: str = ""
+    darken: int = 15
+    text1: str = ""
+    size1: int = 170
+    color1: str = "#ffe600"
+    outline1: str = "#000000"
+    outer1: str = "#ffffff"
+    vpos1: str = "bottom"        # "bottom" / "center" / "top"
+    halign1: str = "center"      # "center" / "left" / "right"
+    text2: str = ""
+    color2: str = "#ffffff"
+    band2: str = "#e53935"
+    vpos2: str = "top"           # "top" / "bottom"
+    show_chara: bool = True
+    chara_border: bool = True
+    chara_side: str = "right"
+    chara_size: float = 0.95
+    chara_flip: bool = False
+    chara_path: str = ""         # 空なら動画と同じ立ち絵
+
+
 RESOLUTIONS = {
     "横長 1920×1080（通常の動画）": (1920, 1080),
     "横長 1280×720（軽め）": (1280, 720),
@@ -90,6 +114,7 @@ class Project:
     telops: list[Telop] = field(default_factory=list)
     bgm: Bgm = field(default_factory=Bgm)
     chara: Chara = field(default_factory=Chara)
+    thumb: Thumb = field(default_factory=Thumb)
     width: int = 1920
     height: int = 1080
     fps: int = 30
@@ -139,6 +164,7 @@ class Project:
             "telops": [asdict(t) for t in self.telops],
             "bgm": asdict(self.bgm),
             "chara": asdict(self.chara),
+            "thumb": asdict(self.thumb),
         }
 
     @classmethod
@@ -152,6 +178,7 @@ class Project:
         p.telops = [Telop(**t) for t in d.get("telops", [])]
         p.bgm = Bgm(**d.get("bgm", {}))
         p.chara = Chara(**d.get("chara", {}))
+        p.thumb = Thumb(**d.get("thumb", {}))
         return p
 
     def save(self, path: str):

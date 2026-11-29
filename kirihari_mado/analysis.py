@@ -154,7 +154,7 @@ class MediaCache(QObject):
             buf = bytearray()
             if job[0] == "env":
                 args = env_args(job[1])
-                proc.readyReadStandardOutput.connect(lambda p=proc, b=buf: b.extend(bytes(p.readAllStandardOutput())))
+                proc.readyReadStandardOutput.connect(lambda p=proc, b=buf: self._read(p, b))
             else:
                 path, dur = job[1], job[2]
                 step = max(1.0, dur / 200.0)
@@ -168,7 +168,31 @@ class MediaCache(QObject):
             proc.finished.connect(lambda code, st, p=proc, j=job, b=buf: self._done(p, j, b))
             proc.start(args[0], args[1:])
 
+    @staticmethod
+    def _read(proc, buf):
+        try:
+            buf.extend(bytes(proc.readAllStandardOutput()))
+        except RuntimeError:
+            pass
+
+    def stop_all(self):
+        """終了するときに、裏で動いている処理を止める"""
+        self.queue.clear()
+        for proc in self.findChildren(QProcess):
+            try:
+                proc.finished.disconnect()
+                proc.kill()
+                proc.waitForFinished(1000)
+            except (RuntimeError, TypeError):
+                pass
+
     def _done(self, proc, job, buf):
+        try:
+            self._done2(proc, job, buf)
+        except RuntimeError:
+            pass
+
+    def _done2(self, proc, job, buf):
         self.running -= 1
         if job[0] == "env":
             buf.extend(bytes(proc.readAllStandardOutput()))

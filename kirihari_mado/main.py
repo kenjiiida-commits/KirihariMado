@@ -405,6 +405,13 @@ class MainWindow(QMainWindow):
         self.res_combo.currentTextChanged.connect(self.on_resolution)
         tb.addWidget(self.res_combo)
         tb.addWidget(QLabel("  "))
+        th = QPushButton("🖼 サムネイル")
+        th.setStyleSheet("QPushButton{padding:6px 12px;}")
+        th.setToolTip("YouTube 用のサムネイル画像（1280×720）を作る")
+        th.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        th.clicked.connect(self.open_thumbnail)
+        tb.addWidget(th)
+        tb.addWidget(QLabel(" "))
         ex = QPushButton("💾 動画を書き出す")
         ex.setStyleSheet("QPushButton{background:#2b7de9; color:white; font-weight:bold; padding:6px 16px;"
                          " border-radius:4px;} QPushButton:hover{background:#3d8df5;}")
@@ -454,6 +461,8 @@ class MainWindow(QMainWindow):
         l.addWidget(big_button("④ BGM を入れる", self.choose_bgm))
         l.addWidget(note_label("動画の長さに合わせて自動でくり返します。"))
         l.addWidget(big_button("⑤ 動画を書き出す", self.export))
+        l.addWidget(big_button("⑥ サムネイルを作る", self.open_thumbnail))
+        l.addWidget(note_label("今の場面を背景に、大きな文字と立ち絵で YouTube 用のサムネイルを作ります。"))
         l.addSpacing(12)
         g = QGroupBox("操作のコツ")
         gl = QVBoxLayout(g)
@@ -1560,6 +1569,14 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     # ================================================================
+    # サムネイル
+    # ================================================================
+    def open_thumbnail(self):
+        from .thumbnail import ThumbnailDialog
+        self.engine.pause()
+        ThumbnailDialog(self).exec()
+
+    # ================================================================
     # 書き出し
     # ================================================================
     def export(self):
@@ -1724,6 +1741,7 @@ class MainWindow(QMainWindow):
         if self.proc:
             self.proc.kill()
         self.engine.pause()
+        self.cache.stop_all()
         self.clear_autosave()
         shutil.rmtree(self.workdir, ignore_errors=True)
         e.accept()

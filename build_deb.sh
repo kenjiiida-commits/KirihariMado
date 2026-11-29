@@ -33,7 +33,8 @@ Description: Simple video editor for YouTube creators
  from the lines), show a talking character with lip sync, cut
  silent or frozen parts automatically, add background music with
  auto ducking, and export MP4 in 1080p, 720p or vertical (Shorts)
- size. Thumbnails and waveforms on the timeline, undo, and autosave
+ size. A YouTube thumbnail maker (1280x720) is built in.
+ Thumbnails and waveforms on the timeline, undo, and autosave
  with recovery are included.
 CTRL
 cat > "$B/DEBIAN/postinst" <<'POST'
