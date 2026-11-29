@@ -788,6 +788,9 @@ class MainWindow(QMainWindow):
         l.addWidget(note_label(
             "このキャラの声（台本で「名前：」を付けた行）のときだけ口が動き、テロップもこの色になります。\n"
             "生成 AI の絵は「白い背景」などの単色で作ると、🪄で背景をきれいに消せます。"))
+        l.addWidget(big_button("🪄 1枚の絵から口パク・まばたきを作る", self.make_rig))
+        self.rig_label = note_label("")
+        l.addWidget(self.rig_label)
         l.addWidget(big_button("📚 登録した立ち絵から選ぶ", self.pick_from_library))
         l.addWidget(big_button("📚 この立ち絵を登録する（次から選ぶだけ）", self.register_cast_chara))
         l.addWidget(big_button("🪄 背景を透明にする", self.chara_transparent))
@@ -1028,6 +1031,9 @@ class MainWindow(QMainWindow):
                 lib = "📚 登録した立ち絵の" if ch.lib_id else ""
                 self.ch_close.setText((lib + "絵" if lib else os.path.basename(ch.path)) if ch.path else "（なし）")
                 self.cs_credit.setText(ch.credit)
+                from .rig import rig_ok
+                self.rig_label.setText("✅ 1枚の絵から作った口パク・まばたきを使っています（口を開けた絵の代わり）"
+                                       if rig_ok(ch.rig_dir) else "")
                 self.ch_open.setText((lib + "絵" if lib else os.path.basename(ch.path_open)) if ch.path_open else "（なし）")
                 self.ch_pos.setCurrentIndex({"right": 0, "left": 1, "center": 2}.get(ch.position, 0))
                 self.ch_size.setValue(int(round(ch.size * 100)))
@@ -1342,6 +1348,37 @@ class MainWindow(QMainWindow):
         c.path, c.path_open = e["path"], e.get("path_open", "")
         c.credit = credit_text(e)
         c.lib_id = e["id"]
+        c.rig, c.rig_dir = dict(e.get("rig") or {}), e.get("rig_dir", "")
+        c.blink, c.blink_every = e.get("blink", True), e.get("blink_every", 4.0)
+
+    def make_rig(self):
+        from .rig import RIG_ROOT, RigDialog, make_frames
+        c = self.cur()
+        if not isinstance(c, Cast):
+            return
+        if not c.path:
+            QMessageBox.information(self, APP_NAME, "先に「口を閉じた絵」を選んでください。")
+            return
+        d = RigDialog(self, c)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        out = os.path.join(RIG_ROOT, new_uid())
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            make_frames(c.path, d.result_rects, out, d.result_color)
+        except Exception as ex:
+            QMessageBox.warning(self, APP_NAME, f"作れませんでした：\n{ex}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.push_undo()
+        c.rig, c.rig_dir = d.result_rects, out
+        c.blink, c.blink_every = d.blink.isChecked(), d.every.value()
+        if c.lib_id:   # 登録した立ち絵にも覚えておく（次から作り直さなくてよい）
+            from .library import update
+            update(c.lib_id, rig=c.rig, rig_dir=c.rig_dir, blink=c.blink, blink_every=c.blink_every)
+        self.after_change()
+        self.flash_hint("口パク・まばたきを作りました。▶ で再生して確かめてください")
 
     def pick_from_library(self):
         from .library import LibraryDialog
@@ -1364,6 +1401,10 @@ class MainWindow(QMainWindow):
         d.credit.setText(c.credit)
         d.show_paths()
         if d.exec() == QDialog.DialogCode.Accepted:
+            if c.rig_dir and d.result_entry["path"] and c.path == d.path:
+                from .library import update
+                update(d.result_entry["id"], rig=c.rig, rig_dir=c.rig_dir, blink=c.blink, blink_every=c.blink_every)
+                d.result_entry.update(rig=c.rig, rig_dir=c.rig_dir, blink=c.blink, blink_every=c.blink_every)
             self.push_undo()
             self._apply_entry(c, d.result_entry)
             self.after_change()
@@ -1507,6 +1548,7 @@ class MainWindow(QMainWindow):
         setattr(c, attr, value)
         if attr == "path":
             c.lib_id = ""      # 自分で絵を変えたら、登録した立ち絵とのつながりは外す
+            c.rig, c.rig_dir = {}, ""   # 目と口の位置も変わるので、作った口パクも外す
         self.after_change()
 
     def on_chara_edit(self):

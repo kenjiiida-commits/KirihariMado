@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPixmapItem, QGraphicsRect
                                QGraphicsTextItem, QGraphicsView)
 
 from .analysis import ENV_RATE, lip_frames
+from .rig import blink_level, frame_path, mouth_levels, rig_ok
 from .render import telop_image
 
 
@@ -318,10 +319,24 @@ class Engine(QObject):
                 pm = pm.scaledToHeight(max(2, int(self.view.H * size)), Qt.TransformationMode.SmoothTransformation)
                 if flip:
                     pm = pm.transformed(QTransform().scale(-1, 1))
-            if len(self._chara_cache) > 20:
+            if len(self._chara_cache) > 120:
                 self._chara_cache.clear()
             self._chara_cache[key] = pm
         return pm
+
+    def rig_state(self, t, cast):
+        """1 枚の絵から作った口パク：(口 0〜2, 目 0〜2)"""
+        e = blink_level(t, cast.blink_every if cast.blink else 0, cast.uid)
+        voice = next((v for v in self.proj.voices if v.start <= t < v.end
+                      and (self.proj.cast_of_voice(v) is cast)), None)
+        if voice is None:
+            return 0, e
+        env = self.cache.envelope(voice.path) if self.cache else None
+        if env:
+            lv = mouth_levels(env, cast.sens)
+            i = int((t - voice.start) * ENV_RATE)
+            return (lv[i] if 0 <= i < len(lv) else 0), e
+        return [0, 1, 2, 1][int(t * 12) % 4], e
 
     def speaking(self, t, cast):
         """t の時点で、そのキャストが口を開けるか"""
@@ -388,8 +403,13 @@ class Engine(QObject):
             pm = self._chara_pm(ch.path, ch.size, ch.flip) if ch.path else None
             if pm is None or pm.isNull():
                 continue
-            talk = self.speaking(t, ch)
             dy = 0
+            if rig_ok(ch.rig_dir):
+                m, e = self.rig_state(t, ch)
+                pm = self._chara_pm(frame_path(ch.rig_dir, m, e), ch.size, ch.flip)
+                talk = False
+            else:
+                talk = self.speaking(t, ch)
             if talk and ch.path_open:
                 po = self._chara_pm(ch.path_open, ch.size, ch.flip)
                 if not po.isNull():

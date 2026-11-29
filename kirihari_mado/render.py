@@ -7,7 +7,8 @@ from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter,
                            QPainterPath, QPen)
 
-from .analysis import open_intervals
+from .analysis import ENV_RATE, envelope_sync, open_intervals
+from .rig import blink_level, frame_path, mouth_levels, rig_ok
 from .model import Project, Telop
 
 FONT_FAMILIES = ["Noto Sans CJK JP", "Noto Sans JP", "IPAexGothic", "TakaoPGothic", "Sans Serif"]
@@ -180,6 +181,46 @@ def build_command(proj: Project, out_path: str, workdir: str,
         cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx)
         cy = H - ch_h
         flip = ",hflip" if ch.flip else ""
+        if rig_ok(ch.rig_dir):   # 1 枚の絵から作った口パク・まばたき
+            n_fr = int(total * ENV_RATE) + 1
+            ms = [0] * n_fr
+            for v in proj.voices:
+                c = proj.cast_of_voice(v)
+                if c is None or c.uid != ch.uid:
+                    continue
+                lv = mouth_levels(envelope_sync(v.path), ch.sens)
+                s0 = int(round(v.start * ENV_RATE))
+                for i, x in enumerate(lv[:int(v.length * ENV_RATE) + 1]):
+                    if 0 <= s0 + i < n_fr:
+                        ms[s0 + i] = max(ms[s0 + i], x)
+            states = [(ms[f], blink_level(f / ENV_RATE, ch.blink_every if ch.blink else 0, ch.uid))
+                      for f in range(n_fr)]
+            spans_by = {}
+            f = 0
+            while f < n_fr:
+                st = states[f]
+                g = f
+                while g < n_fr and states[g] == st:
+                    g += 1
+                if st != (0, 0):
+                    spans_by.setdefault(st, []).append((f / ENV_RATE, g / ENV_RATE))
+                f = g
+            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", frame_path(ch.rig_dir, 0, 0)]
+            ic = n_in
+            n_in += 1
+            fc.append(f"[{ic}:v]scale={ch_w}:{ch_h}{flip},format=rgba[chc{ci}]")
+            fc.append(f"[{cur}][chc{ci}]overlay={cx}:{cy}[vch{ci}]")
+            cur = f"vch{ci}"
+            for (m, e), spans in sorted(spans_by.items()):
+                expr = "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in spans)
+                args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", frame_path(ch.rig_dir, m, e)]
+                io = n_in
+                n_in += 1
+                lab = f"r{ci}_{m}{e}"
+                fc.append(f"[{io}:v]scale={ch_w}:{ch_h}{flip},format=rgba[{lab}]")
+                fc.append(f"[{cur}][{lab}]overlay={cx}:{cy}:enable='{expr}'[v{lab}]")
+                cur = f"v{lab}"
+            continue
         spans = open_intervals(proj, ch) if proj.voices else []
         expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
         args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path]

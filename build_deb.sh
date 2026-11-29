@@ -29,7 +29,9 @@ Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/KirihariMado
 Description: Simple video editor for YouTube creators
  Kirihari-mado is an easy video editor for Ubuntu, designed for
- people moving from Windows. BGM library: open popular free music sites, register the tracks
+ people moving from Windows. Make lip sync and blinking from a single character image
+ (just mark the eyes and mouth).
+ BGM library: open popular free music sites, register the tracks
  you download with their credits, and pick them next time.
  Character library: register
  character images with their credits once, then just pick them;

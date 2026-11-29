@@ -123,6 +123,10 @@ class Cast:
     sens: int = 5
     credit: str = ""             # 立ち絵のクレジット（概要欄に入る）
     lib_id: str = ""             # 登録した立ち絵の ID
+    rig: dict = field(default_factory=dict)   # 1 枚の絵から作る口パク：目と口の四角
+    rig_dir: str = ""            # 作った絵（口 3 段階 × 目 3 段階）の場所
+    blink: bool = True           # まばたきする
+    blink_every: float = 4.0     # まばたきの間隔（秒）
     uid: str = field(default_factory=new_uid)
 
 
