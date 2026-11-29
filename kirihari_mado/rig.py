@@ -23,7 +23,9 @@ PARTS = [("le", "① 左の目", "#2196f3"), ("re", "② 右の目", "#2196f3"),
 def _arr(img: QImage):
     img = img.convertToFormat(QImage.Format.Format_RGBA8888)
     w, h, bpl = img.width(), img.height(), img.bytesPerLine()
-    return np.frombuffer(img.constBits(), np.uint8, count=h * bpl).reshape(h, bpl)[:, :w * 4].reshape(h, w, 4)
+    # img はこの関数を出ると消えるので、中身を必ず写しておく（写さないと落ちる）
+    buf = np.frombuffer(img.constBits(), np.uint8, count=h * bpl).reshape(h, bpl)
+    return buf[:, :w * 4].reshape(h, w, 4).copy()
 
 
 def _border_color(a, r, pad=3):
