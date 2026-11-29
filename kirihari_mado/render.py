@@ -36,6 +36,13 @@ def _wrap(text: str, fm: QFontMetricsF, max_w: float) -> list[str]:
 
 def render_telop(tp: Telop, W: int, H: int, out_png: str) -> tuple[int, int]:
     """テロップを透明 PNG にして保存。戻り値は動画の中での置き場所 (x, y)"""
+    img, x, y = telop_image(tp, W, H)
+    img.save(out_png, "PNG")
+    return x, y
+
+
+def telop_image(tp: Telop, W: int, H: int):
+    """テロップの画像と置き場所 (QImage, x, y)"""
     scale = min(W, H) / 1080.0
     px = int(tp.size * scale)
     font = _font(px)
@@ -69,7 +76,6 @@ def render_telop(tp: Telop, W: int, H: int, out_png: str) -> tuple[int, int]:
     p.strokePath(path, pen)
     p.fillPath(path, QColor(tp.color))
     p.end()
-    img.save(out_png, "PNG")
 
     x = (W - img_w) // 2
     margin = int(H * 0.06)
@@ -79,7 +85,7 @@ def render_telop(tp: Telop, W: int, H: int, out_png: str) -> tuple[int, int]:
         y = (H - img_h) // 2
     else:
         y = H - margin - img_h
-    return x, max(0, y)
+    return img, x, max(0, y)
 
 
 def _f(v: float) -> str:

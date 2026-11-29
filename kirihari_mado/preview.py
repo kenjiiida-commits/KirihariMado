@@ -1,0 +1,328 @@
+"""プレビュー：タイムラインのとおりに、映像・テロップ・声・BGM をその場で再生する"""
+from __future__ import annotations
+
+from PySide6.QtCore import QObject, QElapsedTimer, QRectF, QSizeF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPixmap
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
+from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView
+
+from .render import telop_image
+
+
+class MediaSlot(QObject):
+    """1 つの再生機。ファイルの切り替えと「あるべき位置」への追従をする"""
+
+    def __init__(self, parent, video_output=None, loop=False):
+        super().__init__(parent)
+        self.player = QMediaPlayer(self)
+        self.audio = QAudioOutput(self)
+        self.player.setAudioOutput(self.audio)
+        if video_output is not None:
+            self.player.setVideoOutput(video_output)
+        if loop:
+            self.player.setLoops(QMediaPlayer.Loops.Infinite)
+        self.path = None
+        self.ready = False
+        self.pending = None
+        self.key = None            # 何を再生しているか（声の uid など）
+        self.player.mediaStatusChanged.connect(self._status)
+
+    def _status(self, st):
+        if st in (QMediaPlayer.MediaStatus.LoadedMedia, QMediaPlayer.MediaStatus.BufferedMedia) and not self.ready:
+            self.ready = True
+            if self.pending:
+                pos, play = self.pending
+                self.pending = None
+                self.sync(self.path, pos, play)
+
+    def load(self, path):
+        if path != self.path:
+            self.path = path
+            self.ready = False
+            self.player.setSource(QUrl.fromLocalFile(path) if path else QUrl())
+
+    def sync(self, path, pos_s, play, tol=0.3):
+        self.load(path)
+        if not self.ready:
+            self.pending = (pos_s, play)
+            return
+        cur = self.player.position() / 1000.0
+        playing = self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState
+        if play:
+            if not playing:
+                self.player.setPosition(int(pos_s * 1000))
+                self.player.play()
+            elif abs(cur - pos_s) > tol:
+                self.player.setPosition(int(pos_s * 1000))
+        else:
+            if self.player.playbackState() != QMediaPlayer.PlaybackState.PausedState:
+                self.player.pause()
+            if abs(cur - pos_s) > 0.02:
+                self.player.setPosition(int(pos_s * 1000))
+
+    def pause(self):
+        self.pending = None
+        if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
+            self.player.pause()
+
+    def stop(self):
+        self.pending = None
+        self.key = None
+        self.player.stop()
+
+    def set_volume(self, v):
+        self.audio.setVolume(max(0.0, min(1.0, v)))
+
+
+class PreviewView(QGraphicsView):
+    files_dropped = Signal(list)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.scene_ = QGraphicsScene(self)
+        self.setScene(self.scene_)
+        self.setBackgroundBrush(QBrush(QColor("#0c0c0d")))
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setFrameShape(QGraphicsView.Shape.NoFrame)
+        self.setAcceptDrops(True)
+        self.bg = self.scene_.addRect(QRectF(0, 0, 1920, 1080), Qt.PenStyle.NoPen, QBrush(QColor("#000")))
+        self.video = QGraphicsVideoItem()
+        self.scene_.addItem(self.video)
+        self.image = QGraphicsPixmapItem()
+        self.image.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self.scene_.addItem(self.image)
+        self.telops: list[QGraphicsPixmapItem] = []
+        self.hint = QGraphicsTextItem()
+        self.hint.setDefaultTextColor(QColor("#9aa0a8"))
+        self.scene_.addItem(self.hint)
+        self.set_resolution(1920, 1080)
+
+    def set_resolution(self, W, H):
+        self.W, self.H = W, H
+        self.scene_.setSceneRect(0, 0, W, H)
+        self.bg.setRect(QRectF(0, 0, W, H))
+        self.video.setSize(QSizeF(W, H))
+        f = QFont()
+        f.setPixelSize(int(min(W, H) * 0.045))
+        self.hint.setFont(f)
+        self.hint.setTextWidth(W * 0.8)
+        self.hint.setHtml("<div align='center'>ここに 動画・画像・声(.wav)・BGM を<br>"
+                          "ドラッグして入れられます<br><br>"
+                          "<span style='font-size:70%'>または 右の「はじめかた」のボタンから</span></div>")
+        self.hint.setPos(W * 0.1, H * 0.32)
+        self.fit()
+
+    def fit(self):
+        self.fitInView(self.scene_.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.fit()
+
+    def show_telops(self, items):
+        """items: [(QPixmap, x, y)]"""
+        while len(self.telops) < len(items):
+            it = QGraphicsPixmapItem()
+            it.setZValue(10)
+            it.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+            self.scene_.addItem(it)
+            self.telops.append(it)
+        for k, it in enumerate(self.telops):
+            if k < len(items):
+                pm, x, y = items[k]
+                it.setPixmap(pm)
+                it.setPos(x, y)
+                it.show()
+            else:
+                it.hide()
+
+    # ドラッグ＆ドロップ
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        self.files_dropped.emit([u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()])
+
+
+class Engine(QObject):
+    """再生のかなめ。再生位置 t を持ち、各再生機を t に合わせる"""
+    tick = Signal(float)
+    playing_changed = Signal(bool)
+
+    def __init__(self, view: PreviewView, parent=None):
+        super().__init__(parent)
+        self.view = view
+        self.proj = None
+        self.t = 0.0
+        self.playing = False
+        self.vslot = MediaSlot(self, view.video)
+        self.voslot = MediaSlot(self)
+        self.bslot = MediaSlot(self, loop=True)
+        self.clock = QElapsedTimer()
+        self.t_at_start = 0.0
+        self.timer = QTimer(self)
+        self.timer.setInterval(30)
+        self.timer.timeout.connect(self._on_timer)
+        self._img_cache = {}
+        self._telop_cache = {}
+        self._bgm_len = 0.0
+        self.bslot.player.durationChanged.connect(lambda d: setattr(self, "_bgm_len", d / 1000.0))
+
+    def set_project(self, p):
+        self.pause()
+        self.proj = p
+        self.view.set_resolution(p.width, p.height)
+        self._telop_cache.clear()
+        self._img_cache.clear()
+        self.refresh()
+
+    def set_resolution(self, W, H):
+        self.view.set_resolution(W, H)
+        self._telop_cache.clear()
+        self._img_cache.clear()
+        self.refresh()
+
+    # ---- 再生の操作 ----
+    def play(self):
+        if not self.proj:
+            return
+        total = self.proj.total_length()
+        if total <= 0:
+            return
+        if self.t >= total - 0.05:
+            self.t = 0.0
+        self.playing = True
+        self.t_at_start = self.t
+        self.clock.start()
+        self.timer.start()
+        self.playing_changed.emit(True)
+        self.refresh()
+
+    def pause(self):
+        if not self.playing:
+            return
+        self.playing = False
+        self.timer.stop()
+        for s in (self.vslot, self.voslot, self.bslot):
+            s.pause()
+        self.playing_changed.emit(False)
+        self.refresh()
+
+    def toggle(self):
+        self.pause() if self.playing else self.play()
+
+    def seek(self, t):
+        self.t = max(0.0, t)
+        if self.playing:
+            self.t_at_start = self.t
+            self.clock.restart()
+        self.refresh()
+        self.tick.emit(self.t)
+
+    def _on_timer(self):
+        self.t = self.t_at_start + self.clock.elapsed() / 1000.0
+        total = self.proj.total_length()
+        if self.t >= total:
+            self.t = total
+            self.pause()
+        else:
+            self.refresh()
+        self.tick.emit(self.t)
+
+    # ---- 絵と音を t に合わせる ----
+    def clip_at(self, t):
+        acc = 0.0
+        clips = self.proj.clips
+        for i, c in enumerate(clips):
+            if t < acc + c.length:
+                return i, t - acc
+            acc += c.length
+        if clips:  # 動画より後ろ：最後の絵のまま
+            return len(clips) - 1, clips[-1].length - 0.04
+        return None, 0.0
+
+    def _image(self, path):
+        pm = self._img_cache.get(path)
+        if pm is None:
+            pm = QPixmap(path)
+            if not pm.isNull():
+                pm = pm.scaled(self.view.W, self.view.H, Qt.AspectRatioMode.KeepAspectRatio,
+                               Qt.TransformationMode.SmoothTransformation)
+            self._img_cache[path] = pm
+        return pm
+
+    def _telop(self, tp):
+        W, H = self.view.W, self.view.H
+        key = (tp.text, tp.size, tp.color, tp.outline, tp.box, tp.position, W, H)
+        v = self._telop_cache.get(key)
+        if v is None:
+            img, x, y = telop_image(tp, W, H)
+            v = (QPixmap.fromImage(img), x, y)
+            if len(self._telop_cache) > 300:
+                self._telop_cache.clear()
+            self._telop_cache[key] = v
+        return v
+
+    def refresh(self):
+        P = self.proj
+        if P is None:
+            return
+        t, play = self.t, self.playing
+        empty = not (P.clips or P.voices or P.telops or P.bgm.path)
+        self.view.hint.setVisible(empty)
+
+        # 映像
+        i, local = self.clip_at(t)
+        beyond = t >= P.video_length()
+        if i is None:
+            self.view.video.hide()
+            self.view.image.hide()
+            self.vslot.pause()
+        else:
+            c = P.clips[i]
+            if c.kind == "image":
+                self.vslot.pause()
+                self.view.video.hide()
+                pm = self._image(c.path)
+                self.view.image.setPixmap(pm)
+                self.view.image.setPos((self.view.W - pm.width()) / 2, (self.view.H - pm.height()) / 2)
+                self.view.image.show()
+            else:
+                self.view.image.hide()
+                self.view.video.show()
+                self.vslot.set_volume(c.volume if c.has_audio else 0.0)
+                self.vslot.sync(c.path, c.in_s + max(0.0, local), play and not beyond)
+
+        # テロップ
+        self.view.show_telops([self._telop(tp) for tp in P.telops
+                               if tp.start <= t < tp.end and tp.text.strip()])
+
+        # 声
+        voice = next((v for v in P.voices if v.start <= t < v.end), None)
+        if play and voice is not None:
+            if self.voslot.key != voice.uid:
+                self.voslot.key = voice.uid
+            self.voslot.set_volume(voice.volume)
+            self.voslot.sync(voice.path, t - voice.start, True, tol=0.25)
+        else:
+            self.voslot.pause()
+            self.voslot.key = None
+
+        # BGM
+        b = P.bgm
+        if play and b.path:
+            vol = b.volume * (0.35 if (b.duck and voice is not None) else 1.0)
+            total = P.total_length()
+            if b.fade_out > 0 and t > total - b.fade_out:
+                vol *= max(0.0, (total - t) / b.fade_out)
+            self.bslot.set_volume(min(1.0, vol * 1.6))
+            pos = t % self._bgm_len if self._bgm_len > 0 else t
+            self.bslot.sync(b.path, pos, True, tol=0.5)
+        else:
+            self.bslot.pause()

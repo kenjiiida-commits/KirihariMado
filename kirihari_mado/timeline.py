@@ -1,209 +1,474 @@
-"""画面下のタイムライン（映像・声・テロップ・BGM の並びを表示）"""
+"""タイムライン：ここで直接「並べる・切る・動かす」"""
 from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt, Signal, QRectF
-from PySide6.QtGui import QColor, QPainter, QPen, QFont
-from PySide6.QtWidgets import QWidget
+from PySide6.QtCore import Qt, Signal, QRectF, QPointF
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPolygonF
+from PySide6.QtWidgets import QWidget, QMenu
 
-from .model import Project
+from .media import fmt_time
 
-ROWS = [("clip", "映像"), ("voice", "声"), ("telop", "テロップ"), ("bgm", "BGM")]
-COLORS = {"clip": "#3d7bd9", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7"}
-HEAD_W = 70
-ROW_H = 34
-RULER_H = 20
+ROWS = [("clip", "🎬 映像"), ("voice", "🗣 声"), ("telop", "💬 テロップ"), ("bgm", "♪ BGM")]
+COLORS = {"clip": "#3d7bd9", "image": "#2f9bb0", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7"}
+HEAD_W = 96
+RULER_H = 26
+ROW_H = {"clip": 58, "voice": 36, "telop": 36, "bgm": 30}
+EDGE = 7          # 端をつまめる幅(px)
+SNAP = 8          # 吸い付く距離(px)
 
 
 class Timeline(QWidget):
-    clicked = Signal(str, int, float)   # 種類, 番号(-1=なし), 時刻
-    moved = Signal()                    # 声・テロップをドラッグで動かした
+    seek = Signal(float)                 # 再生位置を動かした
+    selected = Signal(str, int)          # 選んだもの（"" = なし）
+    about_to_change = Signal()           # 変更の直前（元に戻す用）
+    changed = Signal()                   # 変更が終わった
+    hint = Signal(str)                   # 画面下の説明文
+    files_dropped = Signal(str, list, float)
+    context = Signal(str, int, float, object)  # 右クリック (種類, 番号, 時刻, QMenu)
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.proj: Project | None = None
-        self.pps = 40.0          # 1 秒あたりの幅
-        self.cursor_t = 0.0
+        self.proj = None
+        self.pps = 50.0
+        self.playhead = 0.0
         self.sel = ("", -1)
-        self._drag = None        # (kind, idx, grab_offset, start_before)
-        self.setMinimumHeight(RULER_H + ROW_H * len(ROWS) + 6)
+        self.drag = None
         self.setMouseTracking(True)
+        self.setAcceptDrops(True)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        h = RULER_H + sum(ROW_H.values()) + len(ROWS) * 2 + 4
+        self.setMinimumHeight(h)
 
-    def set_project(self, p: Project):
+    # ------------------------------------------------------------
+    def set_project(self, p):
         self.proj = p
         self.relayout()
 
     def relayout(self):
         total = self.proj.total_length() if self.proj else 0
-        self.setMinimumWidth(int(HEAD_W + (total + 10) * self.pps))
+        self.setMinimumWidth(int(HEAD_W + (total + 20) * self.pps))
         self.update()
 
-    def set_cursor(self, t: float):
-        self.cursor_t = t
+    def set_playhead(self, t):
+        self.playhead = t
         self.update()
 
-    def set_selection(self, kind: str, idx: int):
+    def set_selection(self, kind, idx):
         self.sel = (kind, idx)
         self.update()
 
-    def x_of(self, t: float) -> float:
+    def x_of(self, t):
         return HEAD_W + t * self.pps
 
-    def t_of(self, x: float) -> float:
+    def t_of(self, x):
         return max(0.0, (x - HEAD_W) / self.pps)
 
-    def _blocks(self):
-        """(kind, idx, start, end, label) の一覧"""
+    def row_top(self, kind):
+        y = RULER_H + 2
+        for k, _ in ROWS:
+            if k == kind:
+                return y
+            y += ROW_H[k] + 2
+        return y
+
+    def row_at(self, y):
+        for k, _ in ROWS:
+            top = self.row_top(k)
+            if top <= y < top + ROW_H[k]:
+                return k
+        return ""
+
+    # ------------------------------------------------------------
+    def _lanes(self, kind):
+        if kind == "voice":
+            items = [(v.start, v.end) for v in self.proj.voices]
+        else:
+            items = [(t.start, t.end) for t in self.proj.telops]
+        ends, lane_of = [], {}
+        for i in sorted(range(len(items)), key=lambda k: items[k][0]):
+            st, en = items[i]
+            for ln, e in enumerate(ends):
+                if e <= st + 1e-6:
+                    ends[ln] = en
+                    lane_of[i] = ln
+                    break
+            else:
+                ends.append(en)
+                lane_of[i] = len(ends) - 1
+        n = max(1, min(3, len(ends)))
+        return {i: (min(ln, n - 1), n) for i, ln in lane_of.items()}
+
+    def blocks(self):
+        """(kind, idx, start, end, rect)"""
         p = self.proj
         if not p:
-            return
+            return []
+        out = []
         t = 0.0
+        top = self.row_top("clip")
         for i, c in enumerate(p.clips):
-            yield "clip", i, t, t + c.length, os.path.basename(c.path)
+            out.append(("clip", i, t, t + c.length,
+                        QRectF(self.x_of(t), top + 3, max(4.0, c.length * self.pps - 2), ROW_H["clip"] - 6)))
             t += c.length
-        for i, v in enumerate(p.voices):
-            yield "voice", i, v.start, v.end, v.text or os.path.basename(v.path)
-        for i, tp in enumerate(p.telops):
-            yield "telop", i, tp.start, tp.end, tp.text.replace("\n", " ")
+        for kind, items in (("voice", p.voices), ("telop", p.telops)):
+            lanes = self._lanes(kind)
+            top = self.row_top(kind)
+            for i, it in enumerate(items):
+                ln, n = lanes.get(i, (0, 1))
+                h = (ROW_H[kind] - 6) / n
+                out.append((kind, i, it.start, it.end,
+                            QRectF(self.x_of(it.start), top + 3 + ln * h,
+                                   max(4.0, (it.end - it.start) * self.pps - 2), h - (1 if n > 1 else 0))))
         if p.bgm.path:
-            yield "bgm", 0, 0.0, max(p.total_length(), 0.5), os.path.basename(p.bgm.path)
+            L = max(p.total_length(), 1.0)
+            top = self.row_top("bgm")
+            out.append(("bgm", 0, 0.0, L, QRectF(self.x_of(0), top + 3, L * self.pps - 2, ROW_H["bgm"] - 6)))
+        return out
 
-    def _lanes(self):
-        """重なっている声・テロップを段に分ける: {(kind, idx): (段, 段数)}"""
-        res = {}
-        for kind, items in (("voice", [(v.start, v.end) for v in self.proj.voices]),
-                            ("telop", [(t.start, t.end) for t in self.proj.telops])):
-            ends: list[float] = []
-            lane_of = {}
-            for i in sorted(range(len(items)), key=lambda k: items[k][0]):
-                st, en = items[i]
-                for ln, e in enumerate(ends):
-                    if e <= st + 1e-6:
-                        ends[ln] = en
-                        lane_of[i] = ln
-                        break
-                else:
-                    ends.append(en)
-                    lane_of[i] = len(ends) - 1
-            n = max(1, min(3, len(ends)))
-            for i, ln in lane_of.items():
-                res[(kind, i)] = (min(ln, n - 1), n)
-        return res
-
-    def _rect(self, kind, idx, st, en, lanes) -> QRectF:
-        y = self._row_y(kind) + 3
-        h = ROW_H - 8
-        if (kind, idx) in lanes:
-            ln, n = lanes[(kind, idx)]
-            h = (ROW_H - 8) / n
-            y += ln * h
-        return QRectF(self.x_of(st), y, max(3.0, (en - st) * self.pps - 1), h - (1 if h < ROW_H - 8 else 0))
-
-    def _row_y(self, kind: str) -> int:
-        for r, (k, _) in enumerate(ROWS):
-            if k == kind:
-                return RULER_H + r * ROW_H
-        return 0
-
-    def paintEvent(self, e):
-        p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#26282c"))
-        small = QFont(self.font())
-        small.setPointSizeF(max(7.0, self.font().pointSizeF() - 1))
-        p.setFont(small)
-        # 目盛り
-        p.setPen(QColor("#888"))
-        step = 1 if self.pps >= 60 else 5 if self.pps >= 15 else 10 if self.pps >= 6 else 30
-        total = self.width() / self.pps
-        s = 0
-        while s <= total:
-            x = self.x_of(s)
-            p.drawLine(int(x), RULER_H - 6, int(x), RULER_H)
-            m, sec = divmod(s, 60)
-            p.drawText(int(x) + 2, RULER_H - 7, f"{m}:{sec:02d}")
-            s += step
-        # 行
-        for r, (k, name) in enumerate(ROWS):
-            y = RULER_H + r * ROW_H
-            p.fillRect(0, y, self.width(), ROW_H - 2, QColor("#2f3237"))
-        # ブロック
-        lanes = self._lanes() if self.proj else {}
-        for kind, idx, st, en, label in self._blocks():
-            r = self._rect(kind, idx, st, en, lanes)
-            col = QColor(COLORS[kind])
-            if self.sel == (kind, idx):
-                p.setPen(QPen(QColor("#ffffff"), 2))
-                col = col.lighter(130)
-            else:
-                p.setPen(QPen(col.darker(150), 1))
-            p.setBrush(col)
-            p.drawRoundedRect(r, 4, 4)
-            p.setPen(QColor("#ffffff"))
-            p.drawText(r.adjusted(4, 0, -2, 0), Qt.AlignmentFlag.AlignVCenter, label)
-        # 見出し
-        for r, (k, name) in enumerate(ROWS):
-            y = RULER_H + r * ROW_H
-            p.fillRect(0, y, HEAD_W - 4, ROW_H - 2, QColor("#1d1f22"))
-            p.setPen(QColor("#ddd"))
-            p.drawText(QRectF(6, y, HEAD_W - 10, ROW_H - 2), Qt.AlignmentFlag.AlignVCenter, name)
-        # 再生位置
-        x = self.x_of(self.cursor_t)
-        p.setPen(QPen(QColor("#ff4d4d"), 2))
-        p.drawLine(int(x), 0, int(x), self.height())
-        p.end()
-
-    def _hit(self, pos):
-        lanes = self._lanes()
-        for kind, idx, st, en, _ in reversed(list(self._blocks())):
-            r = self._rect(kind, idx, st, en, lanes).adjusted(0, -1, 0, 1)
-            if r.contains(pos):
-                return kind, idx, st
+    def hit(self, pos):
+        for kind, idx, st, en, r in reversed(self.blocks()):
+            if r.adjusted(-2, 0, 2, 0).contains(pos):
+                part = "body"
+                if kind in ("clip", "telop") and r.width() > EDGE * 3:
+                    if pos.x() - r.left() <= EDGE:
+                        part = "left"
+                    elif r.right() - pos.x() <= EDGE:
+                        part = "right"
+                if kind == "telop" and part != "body" and self.proj.telops[idx].voice_uid:
+                    part = "body"
+                return kind, idx, part
         return None
 
+    # ------------------------------------------------------------
+    def _snap_points(self, exclude=None):
+        pts = [self.playhead, 0.0]
+        t = 0.0
+        for c in self.proj.clips:
+            t += c.length
+            pts.append(t)
+        for i, v in enumerate(self.proj.voices):
+            if exclude != ("voice", i):
+                pts += [v.start, v.end]
+        for i, tp in enumerate(self.proj.telops):
+            if exclude != ("telop", i):
+                pts += [tp.start, tp.end]
+        return pts
+
+    def snap(self, t, exclude=None, extra_len=None):
+        """t（と t+extra_len）を近くの区切りに吸い付ける"""
+        best, bd = t, SNAP / self.pps
+        for p in self._snap_points(exclude):
+            if abs(p - t) < bd:
+                best, bd = p, abs(p - t)
+            if extra_len is not None and abs(p - (t + extra_len)) < bd:
+                best, bd = p - extra_len, abs(p - (t + extra_len))
+        return max(0.0, best)
+
+    # ------------------------------------------------------------
+    def paintEvent(self, e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.fillRect(self.rect(), QColor("#1e2023"))
+        f = QFont(self.font())
+        p.setFont(f)
+        # 行の背景
+        for k, name in ROWS:
+            top = self.row_top(k)
+            p.fillRect(QRectF(HEAD_W, top, self.width(), ROW_H[k]), QColor("#2a2d31"))
+        # 目盛り
+        p.fillRect(QRectF(0, 0, self.width(), RULER_H), QColor("#17181a"))
+        step = next(s for s in (0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600) if s * self.pps >= 60)
+        small = QFont(f)
+        small.setPointSizeF(max(7.0, f.pointSizeF() - 1.5))
+        p.setFont(small)
+        s = 0.0
+        while self.x_of(s) < self.width():
+            x = self.x_of(s)
+            p.setPen(QColor("#777"))
+            p.drawLine(QPointF(x, RULER_H - 8), QPointF(x, RULER_H))
+            p.drawText(QPointF(x + 3, RULER_H - 10), fmt_time(s)[:-3] if step >= 1 else fmt_time(s)[:-1])
+            p.setPen(QColor(255, 255, 255, 14))
+            p.drawLine(QPointF(x, RULER_H), QPointF(x, self.height()))
+            s += step
+        p.setFont(f)
+        # ブロック
+        for kind, idx, st, en, r in self.blocks():
+            label, col = self._label(kind, idx)
+            col = QColor(col)
+            is_sel = self.sel == (kind, idx)
+            if self.drag and self.drag.get("kind") == kind and self.drag.get("idx") == idx \
+                    and self.drag["mode"] == "reorder":
+                col.setAlpha(90)
+            p.setPen(QPen(QColor("#ffffff"), 2) if is_sel else QPen(col.darker(160), 1))
+            p.setBrush(col.lighter(120) if is_sel else col)
+            p.drawRoundedRect(r, 5, 5)
+            if kind in ("clip", "telop") and r.width() > EDGE * 3 \
+                    and not (kind == "telop" and self.proj.telops[idx].voice_uid):
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(255, 255, 255, 90 if is_sel else 45))
+                p.drawRoundedRect(QRectF(r.left() + 1, r.top() + 4, 4, r.height() - 8), 2, 2)
+                p.drawRoundedRect(QRectF(r.right() - 5, r.top() + 4, 4, r.height() - 8), 2, 2)
+            p.setPen(QColor("#ffffff"))
+            p.save()
+            p.setClipRect(r.adjusted(7, 0, -7, 0))
+            if kind == "clip":
+                p.drawText(r.adjusted(8, 4, -8, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, label)
+                p.setFont(small)
+                p.setPen(QColor(255, 255, 255, 190))
+                p.drawText(r.adjusted(8, 0, -8, -4), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
+                           ("🖼 " if self.proj.clips[idx].kind == "image" else "") + fmt_time(en - st))
+                p.setFont(f)
+            else:
+                p.drawText(r.adjusted(7, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, label)
+            p.restore()
+        # 並べ替え中の目印
+        if self.drag and self.drag["mode"] == "reorder" and "insert" in self.drag:
+            d = self.drag
+            ins_t = self.proj.clip_offset(d["insert"])
+            x = self.x_of(ins_t)
+            top = self.row_top("clip")
+            p.setPen(QPen(QColor("#ffe14d"), 3))
+            p.drawLine(QPointF(x, top), QPointF(x, top + ROW_H["clip"]))
+            c = self.proj.clips[d["idx"]]
+            gx = d["mouse_x"] - d["grab"] * self.pps
+            g = QRectF(gx, top + 8, c.length * self.pps, ROW_H["clip"] - 16)
+            p.setBrush(QColor(61, 123, 217, 170))
+            p.setPen(QPen(QColor("#ffe14d"), 2))
+            p.drawRoundedRect(g, 5, 5)
+        # 見出し
+        for k, name in ROWS:
+            top = self.row_top(k)
+            p.fillRect(QRectF(0, top, HEAD_W - 2, ROW_H[k]), QColor("#141517"))
+            p.setPen(QColor("#e0e0e0"))
+            p.drawText(QRectF(8, top, HEAD_W - 12, ROW_H[k]), Qt.AlignmentFlag.AlignVCenter, name)
+        p.fillRect(QRectF(0, 0, HEAD_W - 2, RULER_H), QColor("#141517"))
+        # 再生位置
+        x = self.x_of(self.playhead)
+        p.setPen(QPen(QColor("#ff4d4d"), 2))
+        p.drawLine(QPointF(x, 4), QPointF(x, self.height()))
+        p.setBrush(QColor("#ff4d4d"))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawPolygon(QPolygonF([QPointF(x - 7, 2), QPointF(x + 7, 2), QPointF(x, 12)]))
+        p.end()
+
+    def _label(self, kind, idx):
+        pr = self.proj
+        if kind == "clip":
+            c = pr.clips[idx]
+            return os.path.basename(c.path), COLORS["image" if c.kind == "image" else "clip"]
+        if kind == "voice":
+            v = pr.voices[idx]
+            return v.text or os.path.basename(v.path), COLORS["voice"]
+        if kind == "telop":
+            t = pr.telops[idx]
+            return ("🔗" if t.voice_uid else "") + t.text.replace("\n", " "), COLORS["telop"]
+        return os.path.basename(pr.bgm.path), COLORS["bgm"]
+
+    # ------------------------------------------------------------
     def mousePressEvent(self, e):
-        if e.button() != Qt.MouseButton.LeftButton or not self.proj:
+        if not self.proj:
             return
         pos = e.position()
         t = self.t_of(pos.x())
-        hit = self._hit(pos)
-        if hit:
-            kind, idx, st = hit
+        if e.button() == Qt.MouseButton.RightButton:
+            h = self.hit(pos)
+            kind, idx = (h[0], h[1]) if h else ("", -1)
             self.sel = (kind, idx)
-            if kind in ("voice", "telop"):
-                self._drag = (kind, idx, t - st, st)
-            self.clicked.emit(kind, idx, t)
-        else:
+            self.selected.emit(kind, idx)
+            menu = QMenu(self)
+            self.context.emit(kind, idx, t, menu)
+            if not menu.isEmpty():
+                menu.exec(e.globalPosition().toPoint())
+            self.update()
+            return
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
+        if pos.y() < RULER_H or pos.x() < HEAD_W:
+            self.drag = {"mode": "scrub"}
+            self.seek.emit(t)
+            return
+        h = self.hit(pos)
+        if not h:
             self.sel = ("", -1)
-            self.clicked.emit("", -1, t)
+            self.selected.emit("", -1)
+            self.drag = {"mode": "scrub"}
+            self.seek.emit(t)
+            self.update()
+            return
+        kind, idx, part = h
+        self.sel = (kind, idx)
+        self.selected.emit(kind, idx)
+        d = {"kind": kind, "idx": idx, "part": part, "x0": pos.x(), "t0": t, "moved": False, "mode": ""}
+        if kind == "clip":
+            c = self.proj.clips[idx]
+            d.update(in0=c.in_s, out0=c.out_s, off=self.proj.clip_offset(idx))
+            d["mode"] = {"left": "trim_l", "right": "trim_r"}.get(part, "reorder_wait")
+            d["grab"] = t - d["off"]
+        elif kind == "voice":
+            d.update(mode="move", st0=self.proj.voices[idx].start)
+        elif kind == "telop":
+            tp = self.proj.telops[idx]
+            v = self.proj.voice_by_uid(tp.voice_uid) if tp.voice_uid else None
+            if v is not None:  # 声とつながっている → 声ごと動かす
+                d.update(mode="move", kind="voice", idx=self.proj.voices.index(v), st0=v.start)
+            else:
+                d.update(mode={"left": "trim_l", "right": "trim_r"}.get(part, "move"), st0=tp.start, en0=tp.end)
+        else:
+            d["mode"] = "none"
+        self.drag = d
         self.update()
+
+    def _begin_change(self, d):
+        if not d["moved"]:
+            d["moved"] = True
+            self.about_to_change.emit()
 
     def mouseMoveEvent(self, e):
         pos = e.position()
-        hit = self._hit(pos) if not self._drag else None
-        self.setCursor(Qt.CursorShape.SizeHorCursor if (self._drag or (hit and hit[0] in ("voice", "telop")))
-                       else Qt.CursorShape.ArrowCursor)
-        if not self._drag:
+        t = self.t_of(pos.x())
+        d = self.drag
+        if not d:
+            self._hover(pos)
             return
-        kind, idx, grab, _ = self._drag
-        new_start = round(max(0.0, self.t_of(pos.x()) - grab), 2)
-        if kind == "voice":
-            v = self.proj.voices[idx]
-            v.start = new_start
-            self.proj.sync_linked_telops()
-        else:
-            tp = self.proj.telops[idx]
-            if tp.voice_uid:      # 声とつながったテロップは声ごと動かす
+        if d["mode"] == "scrub":
+            self.seek.emit(t)
+            return
+        if d["mode"] == "none":
+            return
+        dt = t - d["t0"]
+        if d["mode"] == "reorder_wait":
+            if abs(pos.x() - d["x0"]) > 6:
+                d["mode"] = "reorder"
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            else:
                 return
-            d = tp.end - tp.start
-            tp.start, tp.end = new_start, new_start + d
-        self.update()
+        P = self.proj
+        if d["mode"] == "reorder":
+            d["mouse_x"] = pos.x()
+            c = P.clips[d["idx"]]
+            center = t - d["grab"] + c.length / 2
+            others = [x for k, x in enumerate(P.clips) if k != d["idx"]]
+            acc, ins = 0.0, len(others)
+            for k, o in enumerate(others):
+                if center < acc + o.length / 2:
+                    ins = k
+                    break
+                acc += o.length
+            d["insert_others"] = ins
+            d["insert"] = ins if ins < d["idx"] else ins + 1
+            self.update()
+            return
+        self._begin_change(d)
+        kind, idx = d["kind"], d["idx"]
+        if kind == "clip":
+            c = P.clips[idx]
+            if c.kind == "image":
+                L0 = d["out0"] - d["in0"]
+                if d["mode"] == "trim_r":
+                    end = self.snap(d["off"] + L0 + dt) - d["off"]
+                    c.out_s = round(max(0.1, end), 2)
+                else:
+                    c.out_s = round(max(0.1, L0 - dt), 2)
+                c.in_s = 0.0
+            elif d["mode"] == "trim_l":
+                c.in_s = round(min(max(0.0, d["in0"] + dt), c.out_s - 0.1), 3)
+            else:
+                end_t = self.snap(d["off"] + (d["out0"] - d["in0"]) + dt)
+                c.out_s = round(min(c.src_duration, max(c.in_s + 0.1, d["in0"] + end_t - d["off"])), 3)
+            self.hint.emit(f"使う長さ {fmt_time(c.length)}")
+        elif kind == "voice":
+            v = P.voices[idx]
+            v.start = round(self.snap(d["st0"] + dt, ("voice", idx), v.length), 2)
+            P.sync_linked_telops()
+            self.hint.emit(f"声の開始 {fmt_time(v.start)}")
+        elif kind == "telop":
+            tp = P.telops[idx]
+            if d["mode"] == "move":
+                L = d["en0"] - d["st0"]
+                tp.start = round(self.snap(d["st0"] + dt, ("telop", idx), L), 2)
+                tp.end = tp.start + L
+            elif d["mode"] == "trim_l":
+                tp.start = round(min(self.snap(d["st0"] + dt, ("telop", idx)), tp.end - 0.1), 2)
+            else:
+                tp.end = round(max(self.snap(d["en0"] + dt, ("telop", idx)), tp.start + 0.1), 2)
+            self.hint.emit(f"テロップ {fmt_time(tp.start)} 〜 {fmt_time(tp.end)}")
+        self.relayout()
+        self.seek.emit(self.playhead)   # プレビューを更新
 
     def mouseReleaseEvent(self, e):
-        if self._drag:
-            kind, idx, _, before = self._drag
-            self._drag = None
-            cur = self.proj.voices[idx].start if kind == "voice" else self.proj.telops[idx].start
-            if abs(cur - before) > 0.001:
-                self.relayout()
-                self.moved.emit()
+        d = self.drag
+        self.drag = None
+        self.setCursor(Qt.CursorShape.ArrowCursor)
+        if not d:
+            return
+        if d["mode"] == "reorder":
+            P = self.proj
+            ins = d.get("insert_others", d["idx"])
+            if ins != d["idx"]:
+                self.about_to_change.emit()
+                c = P.clips.pop(d["idx"])
+                P.clips.insert(ins, c)
+                self.sel = ("clip", ins)
+                self.selected.emit("clip", ins)
+                self.changed.emit()
+            self.relayout()
+        elif d.get("moved"):
+            self.changed.emit()
+        self.update()
+
+    def mouseDoubleClickEvent(self, e):
+        h = self.hit(e.position())
+        if h and h[0] in ("telop", "voice"):
+            self.selected.emit(h[0], h[1])
+            self.context.emit("edit_text", h[1], 0.0, h[0])
+
+    def _hover(self, pos):
+        if pos.y() < RULER_H:
+            self.setCursor(Qt.CursorShape.PointingHandCursor)
+            self.hint.emit("クリック・ドラッグで再生位置を動かせます")
+            return
+        h = self.hit(pos)
+        if not h:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.hint.emit("空いている所をクリックすると再生位置が動きます。ファイルをここへドラッグしても入れられます")
+            return
+        kind, idx, part = h
+        if part in ("left", "right"):
+            self.setCursor(Qt.CursorShape.SizeHorCursor)
+            self.hint.emit("つまんで左右に動かすと、長さを切り詰めたり伸ばしたりできます")
+        elif kind == "clip":
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.hint.emit("ドラッグで順番を入れ替え ／ 両端をつまむと長さを変更 ／ 右クリックでメニュー")
+        elif kind in ("voice", "telop"):
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.hint.emit("ドラッグで時間を動かせます ／ ダブルクリックで文字を直す ／ 右クリックでメニュー")
+        else:
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.hint.emit("BGM はクリックすると右側で音量などを変えられます")
+
+    def leaveEvent(self, e):
+        self.hint.emit("")
+
+    def wheelEvent(self, e):
+        if e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            f = 1.15 if e.angleDelta().y() > 0 else 1 / 1.15
+            self.pps = min(400.0, max(3.0, self.pps * f))
+            self.relayout()
+            e.accept()
+        else:
+            e.ignore()
+
+    # ---- ファイルのドロップ ----
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dragMoveEvent(self, e):
+        e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.isLocalFile()]
+        pos = e.position()
+        self.files_dropped.emit(self.row_at(pos.y()), files, self.t_of(pos.x()))
+        e.acceptProposedAction()
