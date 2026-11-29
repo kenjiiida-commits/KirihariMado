@@ -120,6 +120,8 @@ class Cast:
     position: str = "right"
     size: float = 0.6
     flip: bool = False
+    dx: float = 0.0              # 左右にずらす（画面の幅に対する割合。＋で右）
+    dy: float = 0.0              # 上下にずらす（画面の高さに対する割合。＋で下）
     sens: int = 5
     credit: str = ""             # 立ち絵のクレジット（概要欄に入る）
     lib_id: str = ""             # 登録した立ち絵の ID

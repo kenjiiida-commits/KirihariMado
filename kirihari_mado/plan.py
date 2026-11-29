@@ -79,6 +79,9 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
 - `video_size` … `"横長"`（1920×1080）か `"縦長"`（1080×1920、ショート）
 - `casts` … 話す人。`name` は台本の「名前：」と同じにする。`voice` は VOICEVOX の「キャラ名（スタイル名）」。
   省略すると名前から自動で選ぶ。`color`・`outline`（テロップの文字色・ふち色、"#rrggbb"）も書ける。
+  立ち絵の置き場所は `position`（"left" / "right" / "center"）、`size`（画面の高さに対する割合、例 0.6）、
+  `dx`・`dy`（画面の幅・高さに対する割合でずらす。dx は＋で右、dy は＋で下。例 dy: 0.15 で少し下げる）。
+  画面録画の大事なところ（左のメニューなど）に立ち絵がかぶらないようにすると見やすい。
 - `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
   雰囲気が合う曲を選んでください。`volume` は 0〜1（声の間は自動で小さくなる）
 - `scenes` … 場面の並び。各場面の `title` は YouTube のチャプター（目次）になる。
@@ -442,6 +445,11 @@ class PlanBuilder(QObject):
                     cast.color = c["color"]
                 if c.get("outline"):
                     cast.outline = c["outline"]
+                if c.get("position") in ("left", "right", "center"):
+                    cast.position = c["position"]
+                for key in ("size", "dx", "dy"):
+                    if isinstance(c.get(key), (int, float)):
+                        setattr(cast, key, float(c[key]))
             for _, name, _, _ in self.lines:
                 if P.cast_by_name(name) is None:
                     cast = win._new_cast(name)

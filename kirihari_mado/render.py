@@ -178,8 +178,8 @@ def build_command(proj: Project, out_path: str, workdir: str,
         ch_h = max(2, int(H * ch.size) // 2 * 2)
         ch_w = max(2, int(img.width() * ch_h / img.height()) // 2 * 2)
         mx = int(W * 0.02)
-        cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx)
-        cy = H - ch_h
+        cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx) + int(W * ch.dx)
+        cy = H - ch_h + int(H * ch.dy)
         flip = ",hflip" if ch.flip else ""
         if rig_ok(ch.rig_dir):   # 1 枚の絵から作った口パク・まばたき
             n_fr = int(total * ENV_RATE) + 1

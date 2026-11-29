@@ -780,7 +780,29 @@ class MainWindow(QMainWindow):
         se = QHBoxLayout()
         se.addWidget(self.ch_sens, 1)
         se.addWidget(self.ch_sens_label)
+        self.ch_dx = QSlider(Qt.Orientation.Horizontal)
+        self.ch_dx.setRange(-50, 50)
+        self.ch_dx_label = QLabel()
+        rx = QHBoxLayout()
+        rx.addWidget(QLabel("←"))
+        rx.addWidget(self.ch_dx, 1)
+        rx.addWidget(QLabel("→"))
+        rx.addWidget(self.ch_dx_label)
+        self.ch_dy = QSlider(Qt.Orientation.Horizontal)
+        self.ch_dy.setRange(-40, 60)
+        self.ch_dy_label = QLabel()
+        ry = QHBoxLayout()
+        ry.addWidget(QLabel("↑"))
+        ry.addWidget(self.ch_dy, 1)
+        ry.addWidget(QLabel("↓"))
+        ry.addWidget(self.ch_dy_label)
+        rr = QHBoxLayout()
+        rr.addStretch()
+        rr.addWidget(small_button("ずらしを元に戻す", self.reset_chara_shift))
         f.addRow("場所", self.ch_pos)
+        f.addRow("左右にずらす", rx)
+        f.addRow("上下にずらす", ry)
+        f.addRow("", rr)
         f.addRow("大きさ", sr)
         f.addRow("", self.ch_flip)
         f.addRow("口パクの感度", se)
@@ -802,6 +824,8 @@ class MainWindow(QMainWindow):
         self.cs_name.editingFinished.connect(self.on_cast_name)
         self.ch_pos.currentIndexChanged.connect(self.on_chara_edit)
         self.ch_size.valueChanged.connect(self.on_chara_edit)
+        self.ch_dx.valueChanged.connect(self.on_chara_edit)
+        self.ch_dy.valueChanged.connect(self.on_chara_edit)
         self.ch_flip.toggled.connect(self.on_chara_edit)
         self.ch_sens.valueChanged.connect(self.on_chara_edit)
         return w
@@ -1039,6 +1063,10 @@ class MainWindow(QMainWindow):
                 self.ch_size.setValue(int(round(ch.size * 100)))
                 self.ch_size_label.setText(f"{self.ch_size.value()}%")
                 self.ch_flip.setChecked(ch.flip)
+                self.ch_dx.setValue(int(round(ch.dx * 100)))
+                self.ch_dy.setValue(int(round(ch.dy * 100)))
+                self.ch_dx_label.setText(f"{self.ch_dx.value():+d}")
+                self.ch_dy_label.setText(f"{self.ch_dy.value():+d}")
                 self.ch_sens.setValue(ch.sens)
                 self.ch_sens_label.setText(str(ch.sens))
             elif kind == "overlay":
@@ -1586,8 +1614,21 @@ class MainWindow(QMainWindow):
         ch.position = ["right", "left", "center"][self.ch_pos.currentIndex()]
         ch.size = self.ch_size.value() / 100
         ch.flip = self.ch_flip.isChecked()
+        ch.dx = self.ch_dx.value() / 100
+        ch.dy = self.ch_dy.value() / 100
+        self.ch_dx_label.setText(f"{self.ch_dx.value():+d}")
+        self.ch_dy_label.setText(f"{self.ch_dy.value():+d}")
         ch.sens = self.ch_sens.value()
         self.after_change()
+
+    def reset_chara_shift(self):
+        ch = self.cur()
+        if not isinstance(ch, Cast):
+            return
+        self.push_undo()
+        ch.dx = ch.dy = 0.0
+        self.after_change()
+        self.select("chara", self.proj.casts.index(ch))
 
     def play_first_voice(self):
         c = self.cur()

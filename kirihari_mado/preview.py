@@ -417,8 +417,8 @@ class Engine(QObject):
             elif talk:
                 dy = -max(2, int(H * 0.015))
             mx = int(W * 0.02)
-            x = {"left": mx, "center": (W - pm.width()) // 2}.get(ch.position, W - pm.width() - mx)
-            charas.append((pm, x, H - pm.height() + dy))
+            x = {"left": mx, "center": (W - pm.width()) // 2}.get(ch.position, W - pm.width() - mx) + int(W * ch.dx)
+            charas.append((pm, x, H - pm.height() + dy + int(H * ch.dy)))
         self.view.show_pool("chara", charas, 5)
 
         # 重ねる画像
