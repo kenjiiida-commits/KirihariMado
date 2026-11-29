@@ -564,6 +564,10 @@ class PlanBuilder(QObject):
                         png = os.path.join(work, f"hold_{int(time.time() * 1000)}_{len(P.clips)}.png")
                         if last_frame(p_, used[-1][1] - 0.1, png):
                             P.clips.append(Clip(png, kind="image", in_s=0, out_s=round(need, 3)))
+                            # 最後までズームしていたら、止めた絵の間もそのままズームを続ける
+                            for ov in P.overlays:
+                                if ov.kind == "zoom" and abs(ov.end - vt) < 0.35:
+                                    ov.end = round(vt + need, 2)
                             vt += need
                             need = 0
                 if need > 0.05 and P.clips:   # 素材が足りない：最後の映像をのばす
