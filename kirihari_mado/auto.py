@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDou
                                QFormLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QListWidget,
                                QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QVBoxLayout)
 
+from .busy import run as busy_run
 from .analysis import detect_args, keep_segments, parse_detect
 from .media import IMAGE_EXT, VIDEO_EXT, ext, fmt_time, probe
 from .model import Clip, Overlay, Project, Telop
@@ -24,7 +25,7 @@ GW, GH, GFPS = 96, 54, 4      # 動きを調べるときの小さな画面とコ
 def freeze_keep(path, in_s, length, min_dur=1.0, pad=0.2):
     """画面が止まっている所を除いた「残す区間」（in_s からの相対秒）"""
     try:
-        r = subprocess.run(detect_args(path, in_s, length, "freeze", -35, min_dur), capture_output=True,
+        r = busy_run(detect_args(path, in_s, length, "freeze", -35, min_dur), capture_output=True,
                            text=True, timeout=1800)
         cuts = parse_detect(r.stderr, "freeze", length, min_dur)
     except Exception:
@@ -43,7 +44,7 @@ def zoom_x(c, z):
 def motion_regions(path, in_s, length, max_area=0.22):
     """画面の一部だけが動いている所 → [(開始, 終了, x, y, 倍率)]（in_s からの相対秒）"""
     try:
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{in_s:.3f}", "-t", f"{length:.3f}",
+        raw = busy_run(["ffmpeg", "-v", "error", "-nostdin", "-ss", f"{in_s:.3f}", "-t", f"{length:.3f}",
                               "-i", path, "-an", "-vf", f"fps={GFPS},scale={GW}:{GH}:flags=area,format=gray",
                               "-f", "rawvideo", "-"], capture_output=True, timeout=1800).stdout
     except Exception:
@@ -98,7 +99,7 @@ def motion_regions(path, in_s, length, max_area=0.22):
 
 
 def last_frame(path, t, out_png):
-    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{max(0.0, t):.3f}", "-i", path,
+    r = busy_run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{max(0.0, t):.3f}", "-i", path,
                         "-frames:v", "1", out_png], capture_output=True)
     return r.returncode == 0 and os.path.exists(out_png)
 

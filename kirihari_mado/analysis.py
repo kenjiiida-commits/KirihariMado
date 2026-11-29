@@ -1,6 +1,7 @@
 """音と絵を調べる：波形（音の大きさ）・サムネイル・口パク・無音／静止の検出"""
 from __future__ import annotations
 
+from .busy import run as busy_run
 import array
 import os
 import re
@@ -52,7 +53,7 @@ def envelope_sync(path: str) -> list[float]:
     if path in ENV_CACHE:
         return ENV_CACHE[path]
     try:
-        raw = subprocess.run(env_args(path), capture_output=True, timeout=600).stdout
+        raw = busy_run(env_args(path), capture_output=True, timeout=600).stdout
         env = parse_env(raw)
     except Exception:
         env = []

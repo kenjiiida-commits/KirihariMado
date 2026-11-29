@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QColorDialog, QComboBox, QDialog, QFil
                                QGroupBox, QHBoxLayout, QLabel, QMessageBox, QPlainTextEdit, QPushButton,
                                QScrollArea, QSlider, QVBoxLayout, QWidget, QLineEdit)
 
+from .busy import run as busy_run
 from .model import Thumb
 from .render import FONT_FAMILIES
 
@@ -165,7 +166,7 @@ def grab_frame(proj, t_sec, out_png) -> bool:
             if c.kind == "image":
                 img = QImage(c.path)
                 return not img.isNull() and img.save(out_png)
-            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{c.in_s + local:.3f}", "-i", c.path,
+            r = busy_run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{c.in_s + local:.3f}", "-i", c.path,
                                 "-frames:v", "1", out_png], capture_output=True)
             return r.returncode == 0 and os.path.exists(out_png)
         acc += c.length

@@ -12,6 +12,7 @@ from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
 from PySide6.QtGui import QColor, QFont, QImage, QPainter
 from PySide6.QtWidgets import (QApplication, QFileDialog, QMessageBox, QProgressDialog)
 
+from .busy import run as busy_run
 from .media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, ext, fmt_time, probe
 from .model import CAST_COLORS, Cast, Chapter, Clip, Overlay, Telop, Voice
 
@@ -123,7 +124,7 @@ def contact_sheets(path, dur, outdir, base, per_sheet=16, cols=4):
     for k in range(n_total):
         t = min(dur - 0.05, k * step)
         f = os.path.join(tmp, f"{k:03d}.jpg")
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
+        busy_run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
                         "-vf", "scale=480:-2", f], capture_output=True)
         if os.path.exists(f):
             frames.append((t, QImage(f)))
@@ -177,14 +178,14 @@ def make_consult_zip(files, out_zip, progress=lambda s: None):
             dur = info["duration"]
             img_w = img_h = 0
             try:
-                o = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                o = busy_run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
                                     "stream=width,height", "-of", "csv=p=0", f], capture_output=True, text=True).stdout
                 img_w, img_h = [int(x) for x in o.strip().split(",")[:2]]
             except Exception:
                 pass
             item.update(kind="動画", duration=round(dur, 2), width=img_w, height=img_h, has_audio=info["has_audio"])
             proxy = os.path.join(work, "小さい版", os.path.splitext(name)[0] + ".mp4")
-            subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-i", f, "-vf", "scale=640:-2,fps=10",
+            busy_run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-i", f, "-vf", "scale=640:-2,fps=10",
                             "-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-c:a", "aac", "-ac", "1",
                             "-b:a", "32k", proxy], capture_output=True)
             sheets = contact_sheets(f, dur, os.path.join(work, "一覧画像"), os.path.splitext(name)[0])

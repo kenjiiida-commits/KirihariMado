@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from .busy import run as busy_run
 from . import APP_NAME, __version__
 from .media import (AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, VOICE_EXT, ext, fmt_time,
                     probe, tools_ok, voicevox_text)
@@ -1742,7 +1743,7 @@ class MainWindow(QMainWindow):
         for name, expr in defs.items():
             path = os.path.join(d, f"{name}.wav")
             if not os.path.exists(path):
-                subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi",
+                busy_run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi",
                                 "-i", f"aevalsrc={expr}:s=44100:d={lens[name]}", "-af", "afade=t=out:st="
                                 f"{lens[name] - 0.05:.2f}:d=0.05", path], capture_output=True)
             if os.path.exists(path):

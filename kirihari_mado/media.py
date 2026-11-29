@@ -1,6 +1,7 @@
 """ファイルの長さを調べる（ffprobe）・VOICEVOX のセリフを読む"""
 from __future__ import annotations
 
+from .busy import run as busy_run
 import json
 import os
 import re
@@ -25,7 +26,7 @@ def probe(path: str) -> dict:
     """長さ・映像/音声の有無を返す"""
     info = {"duration": 0.0, "has_video": False, "has_audio": False}
     try:
-        out = subprocess.run(
+        out = busy_run(
             ["ffprobe", "-v", "error", "-print_format", "json",
              "-show_format", "-show_streams", path],
             capture_output=True, text=True, timeout=30,
