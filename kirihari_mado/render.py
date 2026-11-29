@@ -21,12 +21,15 @@ def _font(px: int) -> QFont:
     return f
 
 
+KINSOKU = set("。、，．・！？!?」』）)】ー〜…ぁぃぅぇぉっゃゅょァィゥェォッャュョ")
+
+
 def _wrap(text: str, fm: QFontMetricsF, max_w: float) -> list[str]:
     lines = []
     for raw in text.split("\n"):
         cur = ""
         for ch in raw:
-            if cur and fm.horizontalAdvance(cur + ch) > max_w:
+            if cur and fm.horizontalAdvance(cur + ch) > max_w and ch not in KINSOKU:
                 lines.append(cur)
                 cur = ch
             else:

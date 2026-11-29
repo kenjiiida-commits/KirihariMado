@@ -64,6 +64,7 @@ class Bgm:
     volume: float = 0.15
     fade_out: float = 2.0
     duck: bool = True            # 声が出ている間は BGM を小さくする
+    credit: str = ""             # BGM のクレジット（概要欄に入る）
 
 
 @dataclass
@@ -120,6 +121,8 @@ class Cast:
     size: float = 0.6
     flip: bool = False
     sens: int = 5
+    credit: str = ""             # 立ち絵のクレジット（概要欄に入る）
+    lib_id: str = ""             # 登録した立ち絵の ID
     uid: str = field(default_factory=new_uid)
 
 
@@ -135,6 +138,7 @@ class Overlay:
     scale: float = 0.35          # 画像の幅（画面の幅に対する割合）
     volume: float = 1.0          # 効果音の音量
     zoom: float = 1.6            # ズームの倍率
+    auto: bool = False           # おまかせ編集で自動で入れたもの
     uid: str = field(default_factory=new_uid)
 
 

@@ -1,0 +1,627 @@
+"""Claude と相談して作る：相談用 zip を作る／編集指示ファイル（編集指示.json）で組み立てる"""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import time
+import zipfile
+
+from PySide6.QtCore import QObject, QSettings, Qt, QThread, Signal
+from PySide6.QtGui import QColor, QFont, QImage, QPainter
+from PySide6.QtWidgets import (QApplication, QFileDialog, QMessageBox, QProgressDialog)
+
+from .media import AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, ext, fmt_time, probe
+from .model import CAST_COLORS, Cast, Chapter, Clip, Overlay, Telop, Voice
+
+PLAN_NAME = "編集指示.json"
+
+# ---------------------------------------------------------------------
+# Claude 向けの説明書（相談用 zip に入れる）
+# ---------------------------------------------------------------------
+CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
+
+このzipは、Ubuntu 用の動画編集ソフト「きりはり窓」で作った**相談用のファイル**です。
+持ち主は、この素材でYouTube動画（ずんだもんなどの VOICEVOX の声で話す解説動画）を作りたいと考えています。
+
+## 入っているもの
+- `素材一覧.json` … 素材のファイル名・長さ・大きさ（**ファイル名は元のファイルと同じ**）
+- `小さい版/` … 動画を小さく軽くしたもの（中身の確認用。時間は元の動画と同じ）
+- `一覧画像/` … 動画の中身を数秒おきに並べた画像（左上の数字がその場面の時刻）
+
+## お願いしたいこと
+1. 持ち主と相談しながら、動画の構成と台本を考えてください。
+2. 決まったら、下の形式で **`編集指示.json`** を作って渡してください（ファイルとしてダウンロードできる形が助かります）。
+3. 持ち主がそれを「きりはり窓」で読み込むと、VOICEVOX で声を作り、その通りに編集されます。
+
+## 編集指示.json の形式
+
+```json
+{
+  "format": "kirihari-plan",
+  "version": 1,
+  "title": "動画のタイトル",
+  "video_size": "横長",
+  "casts": [
+    {"name": "ずんだもん", "voice": "ずんだもん（ノーマル）"},
+    {"name": "めたん", "voice": "四国めたん（ノーマル）"}
+  ],
+  "bgm": {"file": "bgm.mp3", "volume": 0.15},
+  "scenes": [
+    {
+      "title": "はじめに",
+      "lines": [
+        "ずんだもん：こんにちは、ずんだもんなのだ！",
+        "めたん：今日は画面録画を使って説明するわ。"
+      ],
+      "video": [{"file": "タイトル.png"}],
+      "sounds": [{"name": "ポン", "at": 0.0}]
+    },
+    {
+      "title": "設定画面を開く",
+      "lines": [
+        "ずんだもん：まずは右上のボタンを押すのだ。",
+        "めたん：すると設定の画面が開くのよ。"
+      ],
+      "video": [
+        {"file": "録画1.mp4", "from": 12.5, "to": 40.0, "cut_still": true,
+         "zoom": [{"from": 15.0, "to": 19.0, "x": 0.85, "y": 0.1, "scale": 1.8}]}
+      ],
+      "telops": [{"text": "ここを押す！", "from": 1.0, "to": 4.0, "position": "top"}],
+      "sounds": [{"name": "ピコン", "line": 1}]
+    }
+  ]
+}
+```
+
+### 項目の説明
+- `video_size` … `"横長"`（1920×1080）か `"縦長"`（1080×1920、ショート）
+- `casts` … 話す人。`name` は台本の「名前：」と同じにする。`voice` は VOICEVOX の「キャラ名（スタイル名）」。
+  省略すると名前から自動で選ぶ。`color`・`outline`（テロップの文字色・ふち色、"#rrggbb"）も書ける。
+- `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
+  雰囲気が合う曲を選んでください。`volume` は 0〜1（声の間は自動で小さくなる）
+- `scenes` … 場面の並び。各場面の `title` は YouTube のチャプター（目次）になる。
+  - `lines` … セリフ。「名前：セリフ」。名前を省くと前の行と同じ人。1行が長すぎないように（40字くらいまで）。
+    空文字 `""` を入れると少し長い間（ま）になる。
+    セリフの長さ（声の長さ）がそのまま場面の長さになる。
+  - `duration` … セリフがない場面の長さ（秒）。セリフがある場面では「最低の長さ」になる。
+  - `video` … この場面で映す素材を上から順に。場面の長さに足りなければ最後の絵で止まり、長ければ途中で切る。
+    - `file` … 素材一覧.json のファイル名
+    - `from` / `to` … 動画のどこからどこまで使うか（**元の動画の時刻**、秒）。省略すると全部。
+    - `cut_still` … `true` にすると、その範囲の中で画面が止まっている所を自動で切る
+    - `auto_zoom` … `true` にすると、画面の一部だけが動いている所を自動でズーム
+    - `zoom` … 手動のズーム。`from`/`to` は**元の動画の時刻**。`x`/`y` は大きくしたい所の中心
+      （画面の左上が 0,0、右下が 1,1）、`scale` は倍率（1.2〜3）
+    - 画像は `duration`（秒）を書くとその長さだけ映す（書かなければ残りの時間ぜんぶ）
+  - `telops` … セリフ以外の文字（セリフのテロップは自動で付く）。`from`/`to` は**場面の始まりからの秒**。
+    `position` は `"top"` / `"center"` / `"bottom"`、`size`（文字の大きさ、標準 64）・`color` も書ける。
+  - `sounds` … 効果音。`name` は入っている効果音（`ピコン` `ドン` `キラーン` `ブッブー` `シュッ` `ポン`）か、
+    素材の中の音のファイル名。`at`（場面の始まりからの秒）か `line`（何行目のセリフの始まりか、1 から）。
+    `volume` は 0〜1。
+
+### 作るときのコツ
+- 一覧画像の時刻を見て、録画の `from` / `to` や `zoom` の時刻を決めてください。
+- 画面録画の音は、声とぶつからないよう自動で消えます。
+- JSON として正しい形にしてください（最後の要素の後ろにカンマを付けない、など）。
+"""
+
+
+# ---------------------------------------------------------------------
+# 相談用 zip を作る
+# ---------------------------------------------------------------------
+def contact_sheets(path, dur, outdir, base, per_sheet=16, cols=4):
+    """動画の中身を並べた一覧画像（時刻つき）"""
+    n_total = int(min(48, max(8, dur / 3)))
+    step = dur / n_total
+    tmp = os.path.join(outdir, "_frames")
+    os.makedirs(tmp, exist_ok=True)
+    frames = []
+    for k in range(n_total):
+        t = min(dur - 0.05, k * step)
+        f = os.path.join(tmp, f"{k:03d}.jpg")
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-ss", f"{t:.2f}", "-i", path, "-frames:v", "1",
+                        "-vf", "scale=480:-2", f], capture_output=True)
+        if os.path.exists(f):
+            frames.append((t, QImage(f)))
+    outs = []
+    font = QFont()
+    font.setPixelSize(22)
+    font.setBold(True)
+    for s in range(0, len(frames), per_sheet):
+        chunk = frames[s:s + per_sheet]
+        if not chunk:
+            break
+        tw, th = 480, chunk[0][1].height() or 270
+        rows = (len(chunk) + cols - 1) // cols
+        sheet = QImage(cols * tw, rows * th, QImage.Format.Format_RGB32)
+        sheet.fill(QColor("#000"))
+        p = QPainter(sheet)
+        p.setFont(font)
+        for i, (t, img) in enumerate(chunk):
+            x, y = (i % cols) * tw, (i // cols) * th
+            p.drawImage(x, y, img)
+            label = f"{t:.1f}秒"
+            p.fillRect(x, y, 120, 32, QColor(0, 0, 0, 180))
+            p.setPen(QColor("#ffeb3b"))
+            p.drawText(x + 8, y + 24, label)
+        p.end()
+        out = os.path.join(outdir, f"{base}_{s // per_sheet + 1}.jpg")
+        sheet.save(out, "JPG", 80)
+        outs.append(out)
+    shutil.rmtree(tmp, ignore_errors=True)
+    return outs
+
+
+def make_consult_zip(files, out_zip, progress=lambda s: None):
+    work = out_zip + "_work"
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(os.path.join(work, "小さい版"))
+    os.makedirs(os.path.join(work, "一覧画像"))
+    manifest = []
+    for i, f in enumerate(files):
+        name = os.path.basename(f)
+        progress(f"{i + 1} / {len(files)}：{name}")
+        e = ext(f)
+        item = {"file": name}
+        if e in IMAGE_EXT:
+            img = QImage(f)
+            item.update(kind="画像", width=img.width(), height=img.height())
+            small = img.scaled(960, 960, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+            small.save(os.path.join(work, "小さい版", os.path.splitext(name)[0] + ".jpg"), "JPG", 85)
+        elif e in VIDEO_EXT:
+            info = probe(f)
+            dur = info["duration"]
+            img_w = img_h = 0
+            try:
+                o = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                    "stream=width,height", "-of", "csv=p=0", f], capture_output=True, text=True).stdout
+                img_w, img_h = [int(x) for x in o.strip().split(",")[:2]]
+            except Exception:
+                pass
+            item.update(kind="動画", duration=round(dur, 2), width=img_w, height=img_h, has_audio=info["has_audio"])
+            proxy = os.path.join(work, "小さい版", os.path.splitext(name)[0] + ".mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-i", f, "-vf", "scale=640:-2,fps=10",
+                            "-c:v", "libx264", "-preset", "veryfast", "-crf", "32", "-c:a", "aac", "-ac", "1",
+                            "-b:a", "32k", proxy], capture_output=True)
+            sheets = contact_sheets(f, dur, os.path.join(work, "一覧画像"), os.path.splitext(name)[0])
+            item["一覧画像"] = [os.path.basename(s) for s in sheets]
+        elif e in AUDIO_EXT:
+            item.update(kind="音", duration=round(probe(f)["duration"], 2))
+        else:
+            continue
+        manifest.append(item)
+    from .bgmlib import load as bgm_load
+    bgms = [{"曲名": e["title"], "file": e.get("orig") or os.path.basename(e["path"]), "作曲者": e.get("artist", ""),
+             "雰囲気": e.get("mood", ""), "長さ": e.get("duration", 0)} for e in bgm_load()]
+    with open(os.path.join(work, "素材一覧.json"), "w", encoding="utf-8") as fp:
+        json.dump({"app": "kirihari-mado", "素材": manifest, "登録したBGM": bgms}, fp, ensure_ascii=False, indent=2)
+    with open(os.path.join(work, "CLAUDE_README.md"), "w", encoding="utf-8") as fp:
+        fp.write(CLAUDE_README)
+    with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
+        for root, _, names in os.walk(work):
+            for n in names:
+                full = os.path.join(root, n)
+                z.write(full, os.path.relpath(full, work))
+    shutil.rmtree(work, ignore_errors=True)
+    return manifest
+
+
+def extract_zip(path, dest_root):
+    """素材の zip を展開してフォルダを返す"""
+    dest = os.path.join(dest_root, os.path.splitext(os.path.basename(path))[0])
+    os.makedirs(dest, exist_ok=True)
+    with zipfile.ZipFile(path) as z:
+        for info in z.infolist():
+            name = info.filename
+            try:   # 日本語名が文字化けしている zip（Windows で作ったもの）
+                if not info.flag_bits & 0x800:
+                    name = name.encode("cp437").decode("cp932")
+            except (UnicodeEncodeError, UnicodeDecodeError):
+                pass
+            if name.endswith("/") or ".." in name.split("/"):
+                continue
+            target = os.path.join(dest, name)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with z.open(info) as src, open(target, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+    return dest
+
+
+# ---------------------------------------------------------------------
+# 編集指示ファイルの読み込み
+# ---------------------------------------------------------------------
+class PlanError(Exception):
+    pass
+
+
+def load_plan(path):
+    try:
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except OSError as e:
+        raise PlanError(f"ファイルを開けませんでした：{e}")
+    # ```json … ``` で囲まれていても読めるように
+    if "```" in text:
+        a = text.find("{")
+        b = text.rfind("}")
+        text = text[a:b + 1]
+    try:
+        plan = json.loads(text)
+    except json.JSONDecodeError as e:
+        raise PlanError(f"JSON の形が正しくありません（{e.lineno} 行目 {e.colno} 文字目あたり）。\n"
+                        f"Claude に「JSON として正しい形で作り直して」と頼んでください。")
+    if not isinstance(plan, dict) or not plan.get("scenes"):
+        raise PlanError("「scenes」（場面の並び）が見つかりません。きりはり窓の編集指示ファイルではないようです。")
+    return plan
+
+
+def index_files(roots):
+    """フォルダの中のファイルを「ファイル名 → 場所」で引けるように"""
+    idx = {}
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        for d, dirs, names in os.walk(root):
+            dirs[:] = [x for x in dirs if x not in ("小さい版", "一覧画像")]   # 相談用の小さい版は使わない
+            for n in names:
+                idx.setdefault(n, os.path.join(d, n))
+                idx.setdefault(n.lower(), os.path.join(d, n))
+    return idx
+
+
+def needed_files(plan):
+    out = []
+    for sc in plan.get("scenes", []):
+        for v in sc.get("video", []):
+            if v.get("file"):
+                out.append(v["file"])
+        for s in sc.get("sounds", []):
+            n = s.get("name") or s.get("file")
+            if n and "." in n:
+                out.append(n)
+    if (plan.get("bgm") or {}).get("file"):
+        out.append(plan["bgm"]["file"])
+    return list(dict.fromkeys(out))
+
+
+def plan_lines(plan):
+    """[(場面番号, 名前, セリフ, 前に空きがあるか)]"""
+    from .voicevox import _NAME_RE
+    casts = plan.get("casts") or []
+    cur = casts[0]["name"] if casts else "ずんだもん"
+    out = []
+    for si, sc in enumerate(plan["scenes"]):
+        blank = 0
+        for raw in sc.get("lines", []) or []:
+            line = (raw or "").strip()
+            if not line:
+                blank += 1
+                continue
+            m = _NAME_RE.match(line)
+            if m:
+                cur, line = m.group(1), m.group(2).strip()
+            line = line.strip("「」 ")
+            if line:
+                out.append((si, cur, line, blank))
+            blank = 0
+    return out
+
+
+def script_text(plan):
+    parts = []
+    for sc in plan["scenes"]:
+        parts.append(f"# {sc.get('title', '')}".rstrip())
+        parts += [l for l in sc.get("lines", []) or []]
+        parts.append("")
+    return "\n".join(parts)
+
+
+class PlanBuilder(QObject):
+    """編集指示から、声を作ってタイムラインを組み立てる"""
+    done = Signal(str)          # 結果の文（空なら中止）
+
+    def __init__(self, win, plan, files):
+        super().__init__(win)
+        self.win = win
+        self.plan = plan
+        self.files = files      # ファイル名 -> 場所
+        self.settings = QSettings("kirihari-mado", "kirihari-mado")
+
+    def find(self, name):
+        if not name:
+            return None
+        p = self.files.get(name) or self.files.get(name.lower())
+        if not p:   # 登録した BGM（ファイル名か曲名）からも探す
+            from .bgmlib import entry_for
+            e = entry_for(name)
+            p = e["path"] if e else None
+        return p
+
+    # ---- 1. 声 ----
+    def start(self):
+        from .voicevox import SynthWorker, speakers
+        lines = plan_lines(self.plan)
+        self.lines = lines
+        if not lines:
+            self.build({})
+            return
+        try:
+            styles = speakers()
+        except Exception:
+            r = QMessageBox.question(self.win, "編集指示", "VOICEVOX につながりません。\n\n"
+                                     "VOICEVOX を起動してから「再試行」を押してください。\n"
+                                     "「無視」を押すと、声なし（テロップだけ）で組み立てます。",
+                                     QMessageBox.StandardButton.Retry | QMessageBox.StandardButton.Ignore |
+                                     QMessageBox.StandardButton.Cancel)
+            if r == QMessageBox.StandardButton.Retry:
+                self.start()
+            elif r == QMessageBox.StandardButton.Ignore:
+                self.build({})
+            else:
+                self.done.emit("")
+            return
+        self.styles = styles
+        by_label = {s[0]: s[1] for s in styles}
+        sid = {}
+        for c in self.plan.get("casts") or []:
+            v = (c.get("voice") or "").replace("(", "（").replace(")", "）")
+            if v in by_label:
+                sid[c["name"]] = by_label[v]
+        for _, name, _, _ in lines:
+            if name in sid:
+                continue
+            ex = self.win.proj.cast_by_name(name)
+            if ex is not None and ex.style_id >= 0:
+                sid[name] = ex.style_id
+                continue
+            cands = [s for s in styles if s[2] == name] or [s for s in styles if name in s[2] or s[2] in name]
+            normal = [s for s in cands if s[3] == "ノーマル"]
+            sid[name] = (normal or cands or styles)[0][1]
+        self.sid = sid
+        jobs = [(k, name, text, sid[name]) for k, (_, name, text, _) in enumerate(lines)]
+        self.prog = QProgressDialog("声を作っています…", "中止", 0, len(jobs), self.win)
+        self.prog.setWindowTitle("編集指示から作る")
+        self.prog.setWindowModality(Qt.WindowModality.WindowModal)
+        self.prog.setMinimumDuration(0)
+        self.thread = QThread(self)
+        self.worker = SynthWorker(jobs, self.win.voice_dir(), float(self.settings.value("script/speed", 1.1)))
+        self.worker.moveToThread(self.thread)
+        self.thread.started.connect(self.worker.run)
+        self.worker.progress.connect(self._prog)
+        self.worker.finished.connect(self._synth_done)
+        self.prog.canceled.connect(lambda: setattr(self.worker, "stop", True))
+        self.thread.start()
+
+    def _prog(self, n, total, label):
+        self.prog.setLabelText(f"声を作っています…（{n + 1} / {total}）\n{label}")
+        self.prog.setValue(n)
+
+    def _synth_done(self, done, err):
+        self.thread.quit()
+        self.thread.wait()
+        self.prog.reset()
+        if err and not done:
+            QMessageBox.warning(self.win, "編集指示", err)
+            self.done.emit("")
+            return
+        self.build({k: (path, L) for k, path, L in done})
+
+    # ---- 2. 組み立て ----
+    def build(self, voices):
+        from .auto import freeze_keep, last_frame, motion_regions, zoom_x
+        win, plan = self.win, self.plan
+        P = win.proj
+        prog = QProgressDialog("組み立てています…", None, 0, 0, win)
+        prog.setWindowTitle("編集指示から作る")
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.show()
+
+        def step(t):
+            prog.setLabelText(t)
+            QApplication.processEvents()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            win.push_undo()
+            P.clips, P.voices, P.telops, P.chapters, P.overlays = [], [], [], [], []
+            P.script = script_text(plan)
+            if str(plan.get("video_size", "横長")).startswith("縦"):
+                P.width, P.height = 1080, 1920
+            elif plan.get("video_size"):
+                P.width, P.height = 1920, 1080
+            # キャスト
+            labels = {s[1]: s[0] for s in getattr(self, "styles", [])}
+            for c in plan.get("casts") or []:
+                cast = P.cast_by_name(c["name"]) or win._new_cast(c["name"])
+                if c["name"] in getattr(self, "sid", {}):
+                    cast.style_id = self.sid[c["name"]]
+                    cast.style_label = labels.get(cast.style_id, "")
+                if c.get("color"):
+                    cast.color = c["color"]
+                if c.get("outline"):
+                    cast.outline = c["outline"]
+            for _, name, _, _ in self.lines:
+                if P.cast_by_name(name) is None:
+                    cast = win._new_cast(name)
+                    if name in getattr(self, "sid", {}):
+                        cast.style_id = self.sid[name]
+                        cast.style_label = labels.get(cast.style_id, "")
+            gap = float(self.settings.value("script/gap", 0.3))
+            blank = float(self.settings.value("script/blank", 0.8))
+            se = win.builtin_sounds()
+            work = os.path.join(os.path.expanduser("~/.local/share/kirihari-mado"), "auto")
+            os.makedirs(work, exist_ok=True)
+            missing = []
+            t = 0.0
+            k_line = 0
+            keeps = {}
+            for si, sc in enumerate(plan["scenes"]):
+                step(f"場面 {si + 1} / {len(plan['scenes'])}：{sc.get('title', '')}")
+                s0 = t
+                if sc.get("title"):
+                    P.chapters.append(Chapter(t=round(s0, 2), title=str(sc["title"])))
+                line_starts = []
+                cur = s0
+                first = True
+                while k_line < len(self.lines) and self.lines[k_line][0] == si:
+                    _, name, text, bl = self.lines[k_line]
+                    if bl and not first:
+                        cur += blank * bl
+                    if k_line in voices:
+                        path, L = voices[k_line]
+                        v = Voice(path, start=round(cur, 2), length=L, text=text, cast=name)
+                        P.voices.append(v)
+                        win._telop_for_voice(v)
+                        line_starts.append(cur)
+                        cur = v.end + gap
+                    else:   # 声なし：文字数から長さを決めてテロップだけ
+                        L = max(1.5, len(text) * 0.15)
+                        c = P.cast_by_name(name)
+                        P.telops.append(Telop(text=text, start=round(cur, 2), end=round(cur + L, 2),
+                                              **dict(win._telop_style(), **({"color": c.color, "outline": c.outline}
+                                                                            if c else {}))))
+                        line_starts.append(cur)
+                        cur += L + gap
+                    first = False
+                    k_line += 1
+                talk_end = (cur - gap + 0.5) if line_starts else s0
+                # 映像
+                items = sc.get("video") or []
+                natural = 0.0
+                for it in items:
+                    p_ = self.find(it.get("file", ""))
+                    if not p_:
+                        continue
+                    if ext(p_) in IMAGE_EXT:
+                        natural += float(it.get("duration", 3.0))
+                    else:
+                        d = probe(p_)["duration"]
+                        natural += max(0.0, min(float(it.get("to", d)), d) - float(it.get("from", 0.0)))
+                s1 = max(talk_end, s0 + float(sc.get("duration", 0) or 0))
+                if not line_starts and not sc.get("duration"):
+                    s1 = s0 + max(1.0, natural)
+                need = s1 - s0
+                vt = s0
+                for n_it, it in enumerate(items):
+                    if need <= 0.05:
+                        break
+                    name = it.get("file", "")
+                    p_ = self.find(name)
+                    if not p_:
+                        missing.append(name)
+                        continue
+                    last_item = n_it == len(items) - 1
+                    if ext(p_) in IMAGE_EXT:
+                        L = need if (last_item or "duration" not in it) else min(need, float(it["duration"]))
+                        P.clips.append(Clip(p_, kind="image", in_s=0, out_s=round(L, 3)))
+                        vt += L
+                        need -= L
+                        continue
+                    info = probe(p_)
+                    dur = info["duration"]
+                    a = max(0.0, float(it.get("from", 0.0)))
+                    b = min(dur, float(it.get("to", dur)))
+                    if b - a < 0.1:
+                        continue
+                    key = (p_, a, b, bool(it.get("cut_still")))
+                    if key not in keeps:
+                        segs = freeze_keep(p_, a, b - a) if it.get("cut_still") else [(0.0, b - a)]
+                        keeps[key] = [(a + x, a + y) for x, y in segs]
+                    budget = need if last_item else min(need, sum(y - x for x, y in keeps[key]))
+                    used = []
+                    for x, y in keeps[key]:
+                        if budget <= 0.05:
+                            break
+                        take = min(y - x, budget)
+                        if take < 0.1:
+                            continue
+                        P.clips.append(Clip(p_, kind="video", in_s=round(x, 3), out_s=round(x + take, 3),
+                                            src_duration=dur, has_audio=info["has_audio"],
+                                            volume=0.0 if P.voices or line_starts else float(it.get("volume", 1.0))))
+                        used.append((x, x + take, vt))
+                        vt += take
+                        budget -= take
+                        need -= take
+                    # 手動ズーム（元の動画の時刻 → タイムラインの時刻）
+                    for z in it.get("zoom", []) or []:
+                        zf, zt = float(z.get("from", a)), float(z.get("to", b))
+                        for ux, uy, ut in used:
+                            s_, e_ = max(zf, ux), min(zt, uy)
+                            if e_ - s_ >= 0.3:
+                                sc_ = float(z.get("scale", 1.8))
+                                P.overlays.append(Overlay(kind="zoom", start=round(ut + s_ - ux, 2),
+                                                          end=round(ut + e_ - ux, 2),
+                                                          x=zoom_x(float(z.get("x", 0.5)), sc_),
+                                                          y=zoom_x(float(z.get("y", 0.5)), sc_), zoom=sc_))
+                    if it.get("auto_zoom"):
+                        for ux, uy, ut in used:
+                            for zs, ze, zx, zy, zz in motion_regions(p_, ux, uy - ux):
+                                P.overlays.append(Overlay(kind="zoom", start=round(ut + zs, 2), end=round(ut + ze, 2),
+                                                          x=zx, y=zy, zoom=zz, auto=True))
+                    if last_item and need > 0.05 and used:
+                        png = os.path.join(work, f"hold_{int(time.time() * 1000)}_{len(P.clips)}.png")
+                        if last_frame(p_, used[-1][1] - 0.1, png):
+                            P.clips.append(Clip(png, kind="image", in_s=0, out_s=round(need, 3)))
+                            vt += need
+                            need = 0
+                if need > 0.05 and P.clips:   # 素材が足りない：最後の映像をのばす
+                    last = P.clips[-1]
+                    if last.kind == "image":
+                        last.out_s += need
+                    else:
+                        png = os.path.join(work, f"hold_{int(time.time() * 1000)}_{len(P.clips)}.png")
+                        if last_frame(last.path, last.out_s - 0.1, png):
+                            P.clips.append(Clip(png, kind="image", in_s=0, out_s=round(need, 3)))
+                # テロップ（セリフ以外）
+                for tp in sc.get("telops", []) or []:
+                    if not tp.get("text"):
+                        continue
+                    st = s0 + float(tp.get("from", 0.0))
+                    en = s0 + float(tp.get("to", tp.get("from", 0.0) + 3.0))
+                    P.telops.append(Telop(text=str(tp["text"]), start=round(st, 2), end=round(max(en, st + 0.3), 2),
+                                          position=tp.get("position", "top"), size=int(tp.get("size", 64)),
+                                          color=tp.get("color", "#ffe600"), outline=tp.get("outline", "#000000")))
+                # 効果音
+                for sd in sc.get("sounds", []) or []:
+                    nm = sd.get("name") or sd.get("file") or ""
+                    path = se.get(nm) or self.find(nm)
+                    if not path:
+                        missing.append(nm)
+                        continue
+                    if "line" in sd and line_starts:
+                        li = max(1, min(len(line_starts), int(sd["line"]))) - 1
+                        st = line_starts[li]
+                    else:
+                        st = s0 + float(sd.get("at", 0.0))
+                    L = probe(path)["duration"] or 0.5
+                    P.overlays.append(Overlay(kind="sound", path=path, start=round(st, 2), end=round(st + L, 2),
+                                              volume=float(sd.get("volume", 0.7))))
+                t = s1
+            # BGM
+            bg = plan.get("bgm") or {}
+            if bg.get("file"):
+                p_ = self.find(bg["file"])
+                if p_:
+                    from .bgmlib import credit_for
+                    P.bgm.path = p_
+                    P.bgm.credit = credit_for(p_)
+                    P.bgm.volume = float(bg.get("volume", 0.15))
+                    P.bgm.duck = True
+                else:
+                    missing.append(bg["file"])
+            P.telops.sort(key=lambda x: x.start)
+            P.overlays.sort(key=lambda x: x.start)
+        finally:
+            QApplication.restoreOverrideCursor()
+            prog.reset()
+        win.engine.set_resolution(P.width, P.height)
+        win.select("", -1)
+        win.after_change()
+        win.engine.seek(0)
+        msg = (f"編集指示どおりに組み立てました！\n\n場面 {len(plan['scenes'])} 個・声 {len(P.voices)} 個・"
+               f"映像 {len(P.clips)} 個（全体 {fmt_time(P.total_length())[:-3]}）")
+        if missing:
+            msg += "\n\n⚠ 見つからなかったファイル：\n" + "\n".join(dict.fromkeys(missing))
+        self.done.emit(msg)

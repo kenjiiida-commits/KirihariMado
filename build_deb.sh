@@ -15,6 +15,7 @@ ln -s "../lib/$PKG/kirihari-mado" "$B/usr/bin/kirihari-mado"
 install -m 644 kirihari-mado.desktop "$B/usr/share/applications/"
 install -m 644 kirihari-mado.svg "$B/usr/share/icons/hicolor/scalable/apps/"
 install -m 644 LICENSE README.md "$B/usr/share/doc/$PKG/"
+cp -r examples "$B/usr/share/doc/$PKG/"
 SIZE=$(du -sk "$B/usr" | cut -f1)
 cat > "$B/DEBIAN/control" <<CTRL
 Package: $PKG
@@ -28,7 +29,18 @@ Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/KirihariMado
 Description: Simple video editor for YouTube creators
  Kirihari-mado is an easy video editor for Ubuntu, designed for
- people moving from Windows. Write a script and it creates the
+ people moving from Windows. BGM library: open popular free music sites, register the tracks
+ you download with their credits, and pick them next time.
+ Character library: register
+ character images with their credits once, then just pick them;
+ credits are added to the video description automatically.
+ Plan with Claude: export a small
+ consultation zip for Claude, then load the edit plan file
+ (JSON) that Claude writes, and the video is built as planned.
+ Auto edit: give a script and some
+ images or screen recordings, and it builds the whole video
+ (voices, captions, scene changes, auto zoom, sound effects, BGM).
+ It can also make vertical Shorts. Write a script and it creates the
  voices with VOICEVOX, with captions and chapters. Supports
  dialogue between several characters, sound effects, image
  overlays, zoom, and a posting helper (chapters, description
@@ -37,7 +49,8 @@ Description: Simple video editor for YouTube creators
  from the lines), show a talking character with lip sync, cut
  silent or frozen parts automatically, add background music with
  auto ducking, and export MP4 in 1080p, 720p or vertical (Shorts)
- size. A YouTube thumbnail maker (1280x720) is built in.
+ size. Built-in help (F1) with pictures and search.
+ A YouTube thumbnail maker (1280x720) is built in.
  Thumbnails and waveforms on the timeline, undo, and autosave
  with recovery are included.
 CTRL

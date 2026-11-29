@@ -381,6 +381,9 @@ class MainWindow(QMainWindow):
         self.autosave_timer.timeout.connect(self.autosave)
         self.autosave_timer.start()
         QTimer.singleShot(500, self.check_recover)
+        if not self.settings.value("help/shown", False, type=bool):   # はじめて起動したときだけ
+            self.settings.setValue("help/shown", True)
+            QTimer.singleShot(900, lambda: self.open_help("welcome"))
         if not tools_ok():
             QTimer.singleShot(300, lambda: QMessageBox.warning(
                 self, APP_NAME, "ffmpeg が見つかりません。\n端末で次を実行してください：\n\nsudo apt install ffmpeg"))
@@ -406,6 +409,8 @@ class MainWindow(QMainWindow):
         tb.addSeparator()
         self.undo_act = act("↶ 元に戻す", self.undo, "元に戻す（Ctrl+Z）")
         self.redo_act = act("↷ やり直す", self.redo, "やり直す（Ctrl+Shift+Z）")
+        tb.addSeparator()
+        act("❓ ヘルプ", lambda: self.open_help(), "使い方（F1）")
         spacer = QWidget()
         spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         tb.addWidget(spacer)
@@ -416,6 +421,35 @@ class MainWindow(QMainWindow):
         self.res_combo.currentTextChanged.connect(self.on_resolution)
         tb.addWidget(self.res_combo)
         tb.addWidget(QLabel("  "))
+        au = QPushButton("🪄 おまかせ")
+        au.setStyleSheet("QPushButton{background:#e8890c; color:white; font-weight:bold; padding:6px 14px;"
+                         " border-radius:4px;} QPushButton:hover{background:#f59a22;}")
+        au.setToolTip("台本と素材から、声・映像・テロップ・ズーム・効果音まで自動で組み立てる")
+        au.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        au.clicked.connect(self.open_auto)
+        tb.addWidget(au)
+        tb.addWidget(QLabel(" "))
+        cl = QPushButton("🤝 Claudeと相談 ▾")
+        cl.setStyleSheet("QPushButton{background:#c96442; color:white; font-weight:bold; padding:6px 14px;"
+                         " border-radius:4px;} QPushButton::menu-indicator{width:0;}")
+        cl.setToolTip("素材を Claude に送って相談し、返ってきた編集指示ファイルで組み立てる")
+        cl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        cm = QMenu(self)
+        cm.addAction("📦 ① 相談用の zip を作る（Claude に送る）", self.consult_zip)
+        cm.addAction("📥 ② Claude の編集指示を読み込む", self.load_plan_file)
+        cm.addSeparator()
+        cm.addAction("📂 素材の zip を開く（展開して素材にする）", self.open_material_zip)
+        cm.addAction("❓ 使い方", self.consult_help)
+        cl.setMenu(cm)
+        tb.addWidget(cl)
+        tb.addWidget(QLabel(" "))
+        sh = QPushButton("📱 ショート")
+        sh.setStyleSheet("QPushButton{padding:6px 12px;}")
+        sh.setToolTip("見出しを選んで、縦長のショート動画を書き出す")
+        sh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        sh.clicked.connect(self.open_shorts)
+        tb.addWidget(sh)
+        tb.addWidget(QLabel(" "))
         po = QPushButton("📝 投稿の準備")
         po.setStyleSheet("QPushButton{padding:6px 12px;}")
         po.setToolTip("チャプター・概要欄・字幕ファイルを作る")
@@ -458,6 +492,7 @@ class MainWindow(QMainWindow):
         QShortcut(QKeySequence.StandardKey.Save, self, activated=self.save)
         QShortcut(QKeySequence.StandardKey.Open, self, activated=self.open_project)
         QShortcut(QKeySequence(Qt.Key.Key_Escape), self, activated=lambda: self.select("", -1))
+        QShortcut(QKeySequence(Qt.Key.Key_F1), self, activated=self.open_help_here)
 
     def _typing(self):
         w = QApplication.focusWidget()
@@ -468,15 +503,31 @@ class MainWindow(QMainWindow):
         w = QWidget()
         l = QVBoxLayout(w)
         l.addWidget(title_label("はじめかた"))
+        hb = small_button("❓ 使い方（ヘルプ）を見る　F1", lambda: self.open_help())
+        hb.setStyleSheet("QPushButton{padding:6px 10px;}")
+        l.addWidget(hb)
         l.addWidget(note_label("上から順番にやれば、ずんだもん動画ができます。"))
         l.addSpacing(6)
+        ab = big_button("🪄 おまかせで作る（いちばんかんたん）", self.open_auto,
+                        "台本と素材を渡すだけで、自動で組み立てます")
+        ab.setStyleSheet("QPushButton{text-align:left; padding:6px 12px; font-size:11pt; background:#e8890c;"
+                         " color:white; font-weight:bold;}")
+        l.addWidget(ab)
+        l.addWidget(note_label("台本と、背景の画像や画面録画を渡すと、声・テロップ・映像の並び・ズーム・効果音まで"
+                               "自動で作ります。できたあとで、下の①〜⑦で手直しもできます。"))
+        cb = big_button("🤝 Claude と相談して作る", self.consult_help)
+        l.addWidget(cb)
+        l.addWidget(note_label("素材を Claude に送って構成や台本を相談し、返ってきた「編集指示.json」を読み込むと、"
+                               "その通りに組み立てます。"))
+        l.addSpacing(8)
         l.addWidget(big_button("① 動画・画像を入れる", self.add_clips, "背景にする画像、画面録画、撮った動画など"))
         l.addWidget(note_label("背景・立ち絵・画面録画など。下の「🎬 映像」に並びます。"))
         l.addWidget(big_button("② 台本から声を作る（VOICEVOX）", self.open_script))
         l.addWidget(note_label("「ずんだもん：こんにちは」のように台本を書くと、声・テロップ・チャプターが自動でできます。"
                                "書き出した .wav を「＋ 声」で入れることもできます。"))
-        l.addWidget(big_button("③ キャラの立ち絵を入れる（口パク）", self.add_cast))
-        l.addWidget(note_label("話す人ごとに立ち絵とテロップの色を決められます。声に合わせて口が動きます。"))
+        l.addWidget(big_button("③ キャラの立ち絵を選ぶ（口パク）", self.add_cast))
+        l.addWidget(note_label("立ち絵はクレジット（作者・入手先）と一緒に登録しておけば、次から選ぶだけ。"
+                               "概要欄にもクレジットが自動で入ります。"))
         l.addWidget(big_button("④ BGM を入れる", self.choose_bgm))
         l.addWidget(note_label("動画の長さに合わせて自動でくり返します。"))
         l.addWidget(big_button("⑤ 動画を書き出す", self.export))
@@ -539,6 +590,8 @@ class MainWindow(QMainWindow):
         l.addWidget(big_button("✂ 赤い線の所で分割", self.split_here))
         self.clip_silence_btn = big_button("🔇 無音・止まった所を自動カット", self.silence_cut)
         l.addWidget(self.clip_silence_btn)
+        self.clip_zoom_btn = big_button("🔍 動いた所を自動でズーム", self.auto_zoom_clip)
+        l.addWidget(self.clip_zoom_btn)
         l.addWidget(big_button("⧉ 複製する", self.dup_clip))
         l.addWidget(big_button("🗑 この素材を消す", self.delete_selected))
         l.addStretch()
@@ -655,13 +708,18 @@ class MainWindow(QMainWindow):
         vr.addWidget(self.bgm_vol_label)
         self.bgm_fade = time_spin(30)
         self.bgm_duck = QCheckBox("声の間は BGM を小さくする")
+        self.bgm_credit = QLineEdit()
+        self.bgm_credit.setPlaceholderText("例：BGM：曲名 / 作曲者（サイト名）")
+        self.bgm_credit.editingFinished.connect(self.on_bgm_credit)
         f.addRow("音量", vr)
         f.addRow("最後のフェードアウト", self.bgm_fade)
         f.addRow("", self.bgm_duck)
+        f.addRow("クレジット", self.bgm_credit)
         l.addLayout(f)
         l.addWidget(note_label("動画の長さに合わせて自動でくり返し、最後は小さくなって終わります。\n"
                                "※ YouTube では、使ってよい音源（著作権フリーなど）を選んでください。"))
-        l.addWidget(big_button("♪ 別の曲にする", self.choose_bgm))
+        l.addWidget(big_button("🎵 登録した BGM から選ぶ", self.choose_bgm))
+        l.addWidget(big_button("🎵 この曲を登録する（次から選ぶだけ）", self.register_current_bgm))
         l.addWidget(big_button("🗑 BGM を外す", self.delete_selected))
         l.addStretch()
         self.bgm_vol.valueChanged.connect(self.on_bgm_edit)
@@ -703,6 +761,10 @@ class MainWindow(QMainWindow):
         r2.addWidget(small_button("なし", lambda: self.set_chara_attr("path_open", "")))
         f.addRow("口を閉じた絵", r1)
         f.addRow("口を開けた絵", r2)
+        self.cs_credit = QLineEdit()
+        self.cs_credit.setPlaceholderText("例：立ち絵：○○さん（概要欄に入ります）")
+        self.cs_credit.editingFinished.connect(self.on_cast_credit)
+        f.addRow("クレジット", self.cs_credit)
         self.ch_pos = QComboBox()
         self.ch_pos.addItems(["右下", "左下", "真ん中下"])
         self.ch_size = QSlider(Qt.Orientation.Horizontal)
@@ -726,6 +788,8 @@ class MainWindow(QMainWindow):
         l.addWidget(note_label(
             "このキャラの声（台本で「名前：」を付けた行）のときだけ口が動き、テロップもこの色になります。\n"
             "生成 AI の絵は「白い背景」などの単色で作ると、🪄で背景をきれいに消せます。"))
+        l.addWidget(big_button("📚 登録した立ち絵から選ぶ", self.pick_from_library))
+        l.addWidget(big_button("📚 この立ち絵を登録する（次から選ぶだけ）", self.register_cast_chara))
         l.addWidget(big_button("🪄 背景を透明にする", self.chara_transparent))
         l.addWidget(big_button("🎨 テロップの色をこのキャラの声に反映", self.apply_cast_colors))
         l.addWidget(big_button("▶ このキャラの声から再生", self.play_first_voice))
@@ -920,6 +984,7 @@ class MainWindow(QMainWindow):
                 self.clip_vol.setValue(int(round(min(1.0, c.volume) * 100)))
                 self.clip_vol_label.setText(f"{self.clip_vol.value()}%" if c.has_audio else "音なし")
                 self.clip_silence_btn.setVisible(not img)
+                self.clip_zoom_btn.setVisible(not img)
             elif kind == "voice":
                 v = obj
                 self.voice_name.setText(os.path.basename(v.path))
@@ -960,8 +1025,10 @@ class MainWindow(QMainWindow):
                 self.cs_voice.setText(ch.style_label or "（台本の画面で選べます）")
                 self._color_btn(self.cs_color, ch.color)
                 self._color_btn(self.cs_outline, ch.outline)
-                self.ch_close.setText(os.path.basename(ch.path) if ch.path else "（なし）")
-                self.ch_open.setText(os.path.basename(ch.path_open) if ch.path_open else "（なし）")
+                lib = "📚 登録した立ち絵の" if ch.lib_id else ""
+                self.ch_close.setText((lib + "絵" if lib else os.path.basename(ch.path)) if ch.path else "（なし）")
+                self.cs_credit.setText(ch.credit)
+                self.ch_open.setText((lib + "絵" if lib else os.path.basename(ch.path_open)) if ch.path_open else "（なし）")
                 self.ch_pos.setCurrentIndex({"right": 0, "left": 1, "center": 2}.get(ch.position, 0))
                 self.ch_size.setValue(int(round(ch.size * 100)))
                 self.ch_size_label.setText(f"{self.ch_size.value()}%")
@@ -998,6 +1065,8 @@ class MainWindow(QMainWindow):
                 self.bgm_vol_label.setText(f"{self.bgm_vol.value()}%")
                 self.bgm_fade.setValue(b.fade_out)
                 self.bgm_duck.setChecked(b.duck)
+                from .bgmlib import credit_for
+                self.bgm_credit.setText(b.credit or credit_for(b.path))
         finally:
             self._loading = False
 
@@ -1051,6 +1120,14 @@ class MainWindow(QMainWindow):
         self.settings.setValue(f"dir/{key}", os.path.dirname(path))
 
     def add_files(self, files, row="", t=None):
+        plans = [f for f in files if f.endswith(".json")]
+        if plans:
+            self.load_plan_file(plans[0])
+            return
+        zips = [f for f in files if f.lower().endswith(".zip")]
+        if zips:
+            self.open_material_zip(zips[0])
+            return
         projects = [f for f in files if f.endswith(".kirihari")]
         if projects:
             self.open_project(projects[0])
@@ -1149,7 +1226,9 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def _telop_style(self):
-        tmpl = self.proj.telops[-1] if self.proj.telops else Telop(box=False, size=60)
+        # セリフのテロップの見た目は、前のセリフのテロップに合わせる（見出しなどの文字はまねしない）
+        said = [t for t in self.proj.telops if t.voice_uid]
+        tmpl = said[-1] if said else (self.proj.telops[-1] if self.proj.telops else Telop(box=False, size=60))
         return dict(position=tmpl.position, size=tmpl.size, color=tmpl.color, outline=tmpl.outline, box=tmpl.box)
 
     def _telop_for_voice(self, v):
@@ -1184,13 +1263,18 @@ class MainWindow(QMainWindow):
         self.tp_text.selectAll()
 
     def choose_bgm(self, path=None):
+        from .bgmlib import BgmLibraryDialog, credit_for
         if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "BGM を選ぶ", self._last_dir("bgm"), AUDIO_FILTER)
+            d = BgmLibraryDialog(self)
+            if d.exec() != QDialog.DialogCode.Accepted:
+                return
+            path = d.chosen["path"] if d.chosen else d.picked_file
         if not path:
             return
         self._remember_dir("bgm", path)
         self.push_undo()
         self.proj.bgm.path = path
+        self.proj.bgm.credit = credit_for(path)
         self.select("bgm", 0)
         self.after_change()
 
@@ -1198,7 +1282,19 @@ class MainWindow(QMainWindow):
     # 立ち絵
     # ================================================================
     def add_cast(self, path=None, path_open=None, name=None):
-        """キャラ（話す人）を追加。立ち絵の絵も選ぶ"""
+        """キャラ（話す人）を追加。登録した立ち絵から選ぶ"""
+        if path is None and name is None:
+            from .library import LibraryDialog
+            dlg = LibraryDialog(self)
+            if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.chosen:
+                return
+            e = dlg.chosen
+            self.push_undo()
+            c = self.proj.cast_by_name(e["chara"]) or self._new_cast(e["chara"], use_library=False)
+            self._apply_entry(c, e)
+            self.select("chara", self.proj.casts.index(c))
+            self.after_change()
+            return
         if path is None:
             if name is None:
                 default = "ずんだもん" if not self.proj.casts else ("めたん" if len(self.proj.casts) == 1 else
@@ -1227,13 +1323,62 @@ class MainWindow(QMainWindow):
         self.select("chara", self.proj.casts.index(c))
         self.after_change()
 
-    def _new_cast(self, name, style_id=-1, style_label=""):
+    def _new_cast(self, name, style_id=-1, style_label="", use_library=True):
         n = len(self.proj.casts)
         col, out = CAST_COLORS[n % len(CAST_COLORS)]
         c = Cast(name=name, style_id=style_id, style_label=style_label, color=col, outline=out,
                  position=CAST_POSITIONS[n % 2])
         self.proj.casts.append(c)
+        if use_library:   # 登録した立ち絵に同じキャラ名があれば、自動で付ける
+            from .library import find_by_chara
+            e = find_by_chara(name)
+            if e:
+                self._apply_entry(c, e)
         return c
+
+    @staticmethod
+    def _apply_entry(c, e):
+        from .library import credit_text
+        c.path, c.path_open = e["path"], e.get("path_open", "")
+        c.credit = credit_text(e)
+        c.lib_id = e["id"]
+
+    def pick_from_library(self):
+        from .library import LibraryDialog
+        c = self.cur()
+        if not isinstance(c, Cast):
+            return
+        dlg = LibraryDialog(self, for_cast=c)
+        if dlg.exec() == QDialog.DialogCode.Accepted and dlg.chosen:
+            self.push_undo()
+            self._apply_entry(c, dlg.chosen)
+            self.after_change()
+
+    def register_cast_chara(self):
+        from .library import RegisterDialog
+        c = self.cur()
+        if not isinstance(c, Cast):
+            return
+        d = RegisterDialog(self, chara=c.name)
+        d.path, d.path_open = c.path, c.path_open
+        d.credit.setText(c.credit)
+        d.show_paths()
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self.push_undo()
+            self._apply_entry(c, d.result_entry)
+            self.after_change()
+            self.flash_hint("立ち絵を登録しました。次からは「🧍 キャラ」で選ぶだけで使えます")
+
+    def on_cast_credit(self):
+        c = self.cur()
+        if self._loading or not isinstance(c, Cast) or self.cs_credit.text() == c.credit:
+            return
+        self.push_undo()
+        c.credit = self.cs_credit.text().strip()
+        if c.lib_id:   # 登録した立ち絵のクレジットも直す
+            from .library import update
+            update(c.lib_id, credit=c.credit, url="")
+        self.after_change()
 
     def on_cast_name(self):
         c = self.cur()
@@ -1360,6 +1505,8 @@ class MainWindow(QMainWindow):
             return
         self.push_undo()
         setattr(c, attr, value)
+        if attr == "path":
+            c.lib_id = ""      # 自分で絵を変えたら、登録した立ち絵とのつながりは外す
         self.after_change()
 
     def on_chara_edit(self):
@@ -1403,9 +1550,10 @@ class MainWindow(QMainWindow):
             return
         self.apply_script(dlg.result)
 
-    def apply_script(self, r):
+    def apply_script(self, r, undo=True, quiet=False):
         P = self.proj
-        self.push_undo()
+        if undo:
+            self.push_undo()
         P.script = r["script"]
         # キャストをそろえる（声の種類も覚える）
         for name, (sid, label) in r["styles"].items():
@@ -1451,6 +1599,8 @@ class MainWindow(QMainWindow):
         P.telops.sort(key=lambda x: x.start)
         self.select("voice", len(P.voices) - 1) if P.voices else self.select("", -1)
         self.after_change()
+        if quiet:
+            return count
         msg = f"{count} 個の声を作って並べました。"
         if r.get("error"):
             msg += f"\n（途中で止まりました：{r['error']}）"
@@ -1581,6 +1731,278 @@ class MainWindow(QMainWindow):
         self.push_undo()
         del self.proj.chapters[i]
         self.after_change()
+
+    # ================================================================
+    # おまかせ編集・自動ズーム・ショート
+    # ================================================================
+    def open_auto(self):
+        from .auto import AutoDialog
+        self.engine.pause()
+        dlg = AutoDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.params:
+            return
+        self.build_auto(dlg.params)
+
+    def build_auto(self, prm):
+        from .auto import build_clips
+        P = self.proj
+        prog = QProgressDialog("組み立てています…", None, 0, 0, self)
+        prog.setWindowTitle("🪄 おまかせ編集")
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.show()
+
+        def step(text):
+            prog.setLabelText(text)
+            QApplication.processEvents()
+
+        self.push_undo()
+        try:
+            if prm.get("synth"):
+                step("声とテロップを並べています…")
+                P.voices, P.telops, P.chapters = [], [], []
+                self.apply_script(prm["synth"], undo=False, quiet=True)
+            P.overlays = [o for o in P.overlays if not o.auto]
+            work = os.path.join(AUTOSAVE_DIR, "auto")
+            os.makedirs(work, exist_ok=True)
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                clips, zooms, secs = build_clips(P, prm["materials"], prm["cut_freeze"], prm["zoom"], work, step)
+            finally:
+                QApplication.restoreOverrideCursor()
+            P.clips = clips
+            P.overlays += zooms
+            if prm["se"] and len(secs) > 1:
+                se = self.builtin_sounds().get("シュッ")
+                if se:
+                    L = probe(se)["duration"] or 0.35
+                    for a, _ in secs[1:]:
+                        st = round(max(0.0, a - 0.15), 2)
+                        P.overlays.append(Overlay(kind="sound", path=se, start=st, end=st + L, volume=0.6, auto=True))
+            if prm.get("bgm"):
+                P.bgm.path = prm["bgm"]
+                P.bgm.duck = True
+            P.overlays.sort(key=lambda o: o.start)
+        finally:
+            prog.reset()
+        self.select("", -1)
+        self.after_change()
+        self.engine.seek(0)
+        QMessageBox.information(
+            self, APP_NAME,
+            f"🪄 できました！\n\n声 {len(P.voices)} 個・映像 {len(P.clips)} 個・ズーム {len(zooms)} か所"
+            f"・見出し {len(P.chapters)} 個（全体 {fmt_time(P.total_length())[:-3]}）\n\n"
+            "スペースキーで再生して確かめてください。気になる所はタイムラインで手直しできます。\n"
+            "やり直したいときは Ctrl+Z で元に戻せます。")
+
+    def auto_zoom_clip(self):
+        from .auto import motion_regions
+        kind, idx = self.sel
+        P = self.proj
+        if kind != "clip" or P.clips[idx].kind != "video":
+            self.flash_hint("ズームしたい画面録画を、タイムラインで選んでから押してください")
+            return
+        c = P.clips[idx]
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            regs = motion_regions(c.path, c.in_s, c.length)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not regs:
+            QMessageBox.information(self, APP_NAME, "画面の一部だけが動いている所は見つかりませんでした。")
+            return
+        self.push_undo()
+        off = P.clip_offset(idx)
+        for zs, ze, zx, zy, z in regs:
+            P.overlays.append(Overlay(kind="zoom", start=round(off + zs, 2), end=round(off + ze, 2), x=zx, y=zy,
+                                      zoom=z, auto=True))
+        P.overlays.sort(key=lambda o: o.start)
+        self.after_change()
+        QMessageBox.information(self, APP_NAME, f"{len(regs)} か所にズームを入れました。\n"
+                                "「✨ 重ね」の行で、位置や時間を手直しできます。")
+
+    def open_shorts(self):
+        from .auto import ShortsDialog
+        if not (self.proj.clips or self.proj.voices):
+            QMessageBox.information(self, APP_NAME, "先に動画を作ってから使ってください。")
+            return
+        self.engine.pause()
+        ShortsDialog(self).exec()
+
+    # ================================================================
+    # Claude と相談
+    # ================================================================
+    def open_help(self, topic="welcome"):
+        from .help import HelpDialog
+        if getattr(self, "_help", None) is None:
+            self._help = HelpDialog(self, topic)
+        else:
+            self._help.open_topic(topic)
+        self._help.show()
+        self._help.raise_()
+        self._help.activateWindow()
+
+    def open_help_here(self):
+        """F1：今選んでいるものに合わせたページを開く"""
+        kind = self.sel[0]
+        topic = {"clip": "timeline", "voice": "script", "telop": "telop", "bgm": "sound", "chara": "chara",
+                 "overlay": "overlay"}.get(kind, "welcome")
+        self.open_help(topic)
+
+    def consult_help(self):
+        box = QMessageBox(self)
+        box.setWindowTitle("Claude と相談して作る")
+        box.setText(
+            "① 「📦 相談用の zip を作る」で、使いたい動画や画像を選びます。\n"
+            "    動画を小さくした版・中身の一覧画像・説明書が入った zip ができます。\n\n"
+            "② その zip を Claude に送って、「この素材で○○の動画を作りたい」と相談します。\n"
+            "    Claude が台本と編集の指示が入った「編集指示.json」を作ってくれます。\n\n"
+            "③ 「📥 Claude の編集指示を読み込む」で編集指示.json を選ぶと、\n"
+            "    VOICEVOX で声を作り、その通りに組み立てます（VOICEVOX を起動しておいてください）。\n\n"
+            "素材はファイル名で探します。元の動画のフォルダ（または元の素材の zip）を指定すれば、\n"
+            "Claude に送った小さい版ではなく、元のきれいな動画が使われます。")
+        a = box.addButton("📦 相談用の zip を作る", QMessageBox.ButtonRole.ActionRole)
+        b = box.addButton("📥 編集指示を読み込む", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() == a:
+            self.consult_zip()
+        elif box.clickedButton() == b:
+            self.load_plan_file()
+
+    def _material_roots(self):
+        roots = self.settings.value("plan/roots", []) or []
+        if isinstance(roots, str):
+            roots = [roots]
+        return [r for r in roots if os.path.isdir(r)]
+
+    def _add_material_root(self, d):
+        roots = [d] + [r for r in self._material_roots() if r != d]
+        self.settings.setValue("plan/roots", roots[:10])
+
+    def consult_zip(self):
+        from .plan import make_consult_zip
+        flt = "素材 (" + " ".join("*" + e for e in sorted(VIDEO_EXT | IMAGE_EXT | AUDIO_EXT)) + ")"
+        files, _ = QFileDialog.getOpenFileNames(self, "Claude に見せたい素材を選ぶ（動画・画像・BGM）",
+                                                self._last_dir("clip"), flt)
+        if not files:
+            return
+        self._remember_dir("clip", files[0])
+        for d in dict.fromkeys(os.path.dirname(f) for f in files):
+            self._add_material_root(d)
+        vids = os.path.expanduser("~/ビデオ")
+        out_dir = os.path.join(vids if os.path.isdir(vids) else os.path.expanduser("~"), "きりはり窓_相談")
+        os.makedirs(out_dir, exist_ok=True)
+        out = os.path.join(out_dir, time.strftime("相談_%Y%m%d_%H%M.zip"))
+        prog = QProgressDialog("相談用の zip を作っています…", None, 0, 0, self)
+        prog.setWindowTitle("Claude と相談")
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.show()
+
+        def step(t):
+            prog.setLabelText("相談用の zip を作っています…\n" + t)
+            QApplication.processEvents()
+
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            man = make_consult_zip(files, out, step)
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"zip を作れませんでした：\n{e}")
+            return
+        finally:
+            QApplication.restoreOverrideCursor()
+            prog.reset()
+        mb = os.path.getsize(out) / 1e6
+        warn = ("\n\n⚠ 少し大きいので、送れないときは録画を短く分けるか、何回かに分けて作ってください。"
+                if mb > 30 else "")
+        box = QMessageBox(self)
+        box.setWindowTitle("Claude と相談")
+        box.setText(f"相談用の zip ができました（素材 {len(man)} 個・{mb:.1f} MB）。\n{out}\n\n"
+                    "この zip を Claude に送って、作りたい動画のことを話してください。\n"
+                    "例：「この画面録画で、Ubuntu の設定のしかたをずんだもんとめたんが説明する 3 分くらいの動画にしたい。"
+                    "編集指示.json を作って」" + warn)
+        ob = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() == ob:
+            subprocess.Popen(["xdg-open", out_dir])
+
+    def open_material_zip(self, path=None):
+        from .plan import extract_zip
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "素材の zip を選ぶ", self._last_dir("zip"), "zip (*.zip)")
+        if not path:
+            return None
+        self._remember_dir("zip", path)
+        vids = os.path.expanduser("~/ビデオ")
+        root = os.path.join(vids if os.path.isdir(vids) else os.path.expanduser("~"), "きりはり窓_素材")
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            dest = extract_zip(path, root)
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"zip を開けませんでした：\n{e}")
+            return None
+        finally:
+            QApplication.restoreOverrideCursor()
+        self._add_material_root(dest)
+        self.flash_hint(f"素材を展開しました：{dest}")
+        return dest
+
+    def load_plan_file(self, path=None):
+        from .plan import PlanBuilder, PlanError, index_files, load_plan, needed_files
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "Claude の編集指示ファイルを選ぶ", self._last_dir("plan"),
+                                                  "編集指示 (*.json *.txt)")
+        if not path:
+            return
+        self._remember_dir("plan", path)
+        try:
+            plan = load_plan(path)
+        except PlanError as e:
+            QMessageBox.warning(self, APP_NAME, str(e))
+            return
+        roots = [os.path.dirname(path)] + self._material_roots() + \
+            list(dict.fromkeys(os.path.dirname(c.path) for c in self.proj.clips))
+        while True:
+            files = index_files(roots)
+            sounds = set(self.builtin_sounds())
+            missing = [n for n in needed_files(plan) if n not in sounds and n not in files and n.lower() not in files]
+            if not missing:
+                break
+            box = QMessageBox(self)
+            box.setWindowTitle("編集指示")
+            box.setText("この素材が見つかりません：\n" + "\n".join(missing[:12]) +
+                        "\n\n元の素材が入っているフォルダか、素材の zip を選んでください。")
+            bf = box.addButton("📁 フォルダを選ぶ", QMessageBox.ButtonRole.ActionRole)
+            bz = box.addButton("📦 zip を選ぶ", QMessageBox.ButtonRole.ActionRole)
+            bc = box.addButton("このまま作る", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            c = box.clickedButton()
+            if c == bf:
+                d = QFileDialog.getExistingDirectory(self, "素材のフォルダを選ぶ", self._last_dir("clip"))
+                if d:
+                    roots.insert(0, d)
+                    self._add_material_root(d)
+            elif c == bz:
+                d = self.open_material_zip()
+                if d:
+                    roots.insert(0, d)
+            elif c == bc:
+                break
+            else:
+                return
+        if self.proj.clips or self.proj.voices:
+            r = QMessageBox.question(self, "編集指示", "今のタイムラインを、編集指示の内容で作り直します。\n"
+                                     "（Ctrl+Z で元に戻せます）よろしいですか？",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if r != QMessageBox.StandardButton.Yes:
+                return
+        self.engine.pause()
+        self._plan_builder = PlanBuilder(self, plan, files)
+        self._plan_builder.done.connect(lambda msg: msg and QMessageBox.information(self, APP_NAME, msg))
+        self._plan_builder.start()
 
     def open_post(self):
         from .post import PostDialog
@@ -1717,6 +2139,80 @@ class MainWindow(QMainWindow):
             self.flash_hint("自動保存から復元しました。忘れずに「保存」してください")
         else:
             self.clear_autosave()
+
+    # ================================================================
+    # BGM の登録
+    # ================================================================
+    def on_bgm_credit(self):
+        if self._loading or not self.proj.bgm.path:
+            return
+        if self.bgm_credit.text().strip() != self.proj.bgm.credit:
+            self.push_undo()
+            self.proj.bgm.credit = self.bgm_credit.text().strip()
+            self.dirty = True
+            self.update_title()
+
+    def register_current_bgm(self):
+        from .bgmlib import BgmRegisterDialog, credit_for
+        if not self.proj.bgm.path:
+            return
+        d = BgmRegisterDialog(self, path=self.proj.bgm.path)
+        if self.proj.bgm.credit:
+            d._auto = False
+            d.credit.setText(self.proj.bgm.credit)
+        if d.exec() == QDialog.DialogCode.Accepted:
+            self.push_undo()
+            self.proj.bgm.path = d.result_entry["path"]
+            self.proj.bgm.credit = credit_for(self.proj.bgm.path)
+            self.after_change()
+            self.flash_hint("BGM を登録しました。次からは「♪ BGM」で選ぶだけで使えます")
+
+    def start_download_watch(self):
+        """サイトを開いたら、ダウンロードフォルダに新しい曲が入るのを 30 分だけ見る"""
+        from .bgmlib import downloads_dir
+        self._dl_dir = downloads_dir()
+        self._dl_since = time.time() - 5
+        self._dl_seen = set()
+        self._dl_until = time.time() + 30 * 60
+        if not hasattr(self, "_dl_timer"):
+            self._dl_timer = QTimer(self)
+            self._dl_timer.setInterval(4000)
+            self._dl_timer.timeout.connect(self._check_downloads)
+        self._dl_timer.start()
+        self.flash_hint("ダウンロードした曲を見つけたら、登録するか聞きます（30 分間）")
+
+    def _check_downloads(self):
+        if time.time() > self._dl_until:
+            self._dl_timer.stop()
+            return
+        try:
+            names = os.listdir(self._dl_dir)
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(self._dl_dir, n)
+            if ext(n) not in AUDIO_EXT or p in self._dl_seen:
+                continue
+            try:
+                if os.path.getmtime(p) < self._dl_since:
+                    continue
+            except OSError:
+                continue
+            self._dl_seen.add(p)
+            self._dl_timer.stop()
+            parent = QApplication.activeModalWidget() or self
+            r = QMessageBox.question(parent, "BGM の登録", f"ダウンロードに新しい曲がありました：\n{n}\n\n"
+                                     "BGM として登録しますか？（クレジットも一緒に記録します）",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if r == QMessageBox.StandardButton.Yes:
+                from .bgmlib import BgmRegisterDialog
+                d = BgmRegisterDialog(parent, path=p)
+                if d.exec() == QDialog.DialogCode.Accepted:
+                    self.flash_hint(f"「{d.result_entry['title']}」を登録しました")
+                    if isinstance(parent, QDialog) and hasattr(parent, "reload"):
+                        parent.reload(d.result_entry["id"])
+            self._dl_timer.start()
+            break
 
     # ================================================================
     # 分割・削除・複製
@@ -2004,11 +2500,11 @@ class MainWindow(QMainWindow):
     # ================================================================
     # 書き出し
     # ================================================================
-    def export(self):
+    def export(self, proj=None, name=None):
         if not tools_ok():
             QMessageBox.warning(self, APP_NAME, "ffmpeg が見つかりません。\nsudo apt install ffmpeg で入れてください。")
             return
-        P = self.proj
+        P = proj if proj is not None else self.proj
         if not (P.clips or P.voices or P.telops):
             QMessageBox.information(self, APP_NAME, "まだ何も入っていません。\n右の「はじめかた」の ① から始めてください。")
             return
@@ -2018,7 +2514,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "見つからないファイルがあります：\n" + "\n".join(missing[:10]))
             return
         self.engine.pause()
-        base = os.path.splitext(os.path.basename(self.path))[0] if self.path else "動画"
+        base = name or (os.path.splitext(os.path.basename(self.path))[0] if self.path else "動画")
         vids = os.path.expanduser("~/ビデオ")
         start_dir = self.settings.value("dir/export", vids if os.path.isdir(vids) else os.path.expanduser("~"))
         inputs = {os.path.realpath(x) for x in [c.path for c in P.clips] + [v.path for v in P.voices]

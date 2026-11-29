@@ -321,7 +321,7 @@ class Timeline(QWidget):
             return ("🔗" if t.voice_uid else "") + t.text.replace("\n", " "), COLORS["telop"]
         if kind == "chara":
             c = pr.casts[idx]
-            img = os.path.basename(c.path) if c.path else "立ち絵なし"
+            img = ("📚 登録した立ち絵" if c.lib_id else os.path.basename(c.path)) if c.path else "立ち絵なし"
             return f"{c.name}：{img}" + ("（口パク）" if c.path_open else ""), COLORS["chara"]
         if kind == "overlay":
             o = pr.overlays[idx]

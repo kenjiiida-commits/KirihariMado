@@ -1,0 +1,30 @@
+{
+  "format": "kirihari-plan",
+  "version": 1,
+  "title": "画面のどこを見ればいいか",
+  "video_size": "横長",
+  "casts": [
+    {"name": "ずんだもん", "voice": "ずんだもん（ノーマル）"},
+    {"name": "めたん", "voice": "四国めたん（ノーマル）"}
+  ],
+  "bgm": {"file": "bgm.mp3", "volume": 0.12},
+  "scenes": [
+    {"title": "はじめに",
+     "lines": ["ずんだもん：今日は画面のどこを見ればいいか説明するのだ！", "めたん：二つの窓に注目してね。"],
+     "video": [{"file": "pic.png"}],
+     "sounds": [{"name": "ポン", "at": 0.0}]},
+    {"title": "左上の窓",
+     "lines": ["ずんだもん：まず左上に窓が出てくるのだ。", "めたん：動いているのが分かるわね。"],
+     "video": [{"file": "rec.mp4", "from": 2.0, "to": 5.2,
+                "zoom": [{"from": 2.2, "to": 5.0, "x": 0.17, "y": 0.22, "scale": 2.0}]}],
+     "telops": [{"text": "左上に注目！", "from": 0.5, "to": 3.0, "position": "top"}],
+     "sounds": [{"name": "ピコン", "line": 1}]},
+    {"title": "右下の窓",
+     "lines": ["ずんだもん：次は右下なのだ。"],
+     "video": [{"file": "rec.mp4", "from": 8.0, "to": 10.6, "auto_zoom": true}]},
+    {"title": "まとめ",
+     "lines": ["めたん：見る場所が分かれば、かんたんよ。", "ずんだもん：チャンネル登録もよろしくなのだ！"],
+     "video": [{"file": "pic.png"}],
+     "sounds": [{"name": "キラーン", "line": 2}]}
+  ]
+}

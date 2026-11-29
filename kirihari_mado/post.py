@@ -76,9 +76,21 @@ def description(proj, title):
         parts += ["■ 目次", chap, ""]
     credit = [f"VOICEVOX:{n}" for n in voicevox_names(proj)]
     if proj.bgm.path:
-        credit.append(f"BGM：{os.path.splitext(os.path.basename(proj.bgm.path))[0]}（音源の名前・URLを書いてください）")
-    if any(c.path for c in proj.casts):
-        credit.append("立ち絵：（作者・入手先を書いてください）")
+        from .bgmlib import credit_for
+        bc = proj.bgm.credit or credit_for(proj.bgm.path)
+        credit.append(bc or f"BGM：{os.path.splitext(os.path.basename(proj.bgm.path))[0]}（音源の名前・URLを書いてください）")
+    seen = set()
+    for c in proj.casts:
+        if not c.path:
+            continue
+        cr = (c.credit or "").strip()
+        if not cr:
+            cr = f"立ち絵（{c.name}）：（作者・入手先を書いてください）"
+        elif not cr.startswith("立ち絵"):
+            cr = f"立ち絵（{c.name}）：{cr}"
+        if cr not in seen:
+            seen.add(cr)
+            credit.append(cr)
     if credit:
         parts += ["■ クレジット"] + credit + [""]
     parts += ["■ 使ったソフト", f"きりはり窓（Ubuntu 用の動画編集ソフト） {REPO_URL}"]
