@@ -87,11 +87,14 @@ def lip_frames(env: list[float], sens: int) -> list[bool]:
     return out
 
 
-def open_intervals(proj) -> list[tuple[float, float]]:
-    """動画全体で口が開いている時間（書き出し用）"""
-    sens = proj.chara.sens
+def open_intervals(proj, cast) -> list[tuple[float, float]]:
+    """そのキャストの口が開いている時間（書き出し用）"""
+    sens = cast.sens
     spans = []
     for v in proj.voices:
+        c = proj.cast_of_voice(v)
+        if c is None or c.uid != cast.uid:
+            continue
         fr = lip_frames(envelope_sync(v.path), sens)
         n = min(len(fr), int(v.length * ENV_RATE) + 1)
         i = 0

@@ -356,7 +356,7 @@ class ThumbnailDialog(QDialog):
             fg = "#000" if QColor(col).lightness() > 128 else "#fff"
             b.setText(col)
             b.setStyleSheet(f"background:{col}; color:{fg}; padding:3px 8px;")
-        cp = t.chara_path or self.win.proj.chara.path
+        cp = t.chara_path or self.win.proj.main_chara_path
         self.chara_label.setText(os.path.basename(cp) if cp else "（立ち絵がありません）")
         self._loading = False
 
@@ -424,7 +424,7 @@ class ThumbnailDialog(QDialog):
 
     # ---- 表示と保存 ----
     def redraw(self):
-        self.img = render_thumb(self.t, self.win.proj.chara.path)
+        self.img = render_thumb(self.t, self.win.proj.main_chara_path)
         pm = QPixmap.fromImage(self.img).scaled(self.view.size(), Qt.AspectRatioMode.KeepAspectRatio,
                                                  Qt.TransformationMode.SmoothTransformation)
         self.view.setPixmap(pm)
@@ -443,7 +443,7 @@ class ThumbnailDialog(QDialog):
             return
         if not out.lower().endswith((".jpg", ".jpeg")):
             out += ".jpg"
-        img = render_thumb(self.t, self.win.proj.chara.path)
+        img = render_thumb(self.t, self.win.proj.main_chara_path)
         for q in (92, 85, 75, 65):          # YouTube は 2MB まで
             img.save(out, "JPG", q)
             if os.path.getsize(out) < 2_000_000:

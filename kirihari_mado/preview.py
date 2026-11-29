@@ -5,7 +5,8 @@ from PySide6.QtCore import QObject, QElapsedTimer, QRectF, QSizeF, Qt, QTimer, Q
 from PySide6.QtGui import QBrush, QColor, QFont, QPixmap, QTransform
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
-from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView
+from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPixmapItem, QGraphicsRectItem, QGraphicsScene,
+                               QGraphicsTextItem, QGraphicsView)
 
 from .analysis import ENV_RATE, lip_frames
 from .render import telop_image
@@ -89,16 +90,15 @@ class PreviewView(QGraphicsView):
         self.setFrameShape(QGraphicsView.Shape.NoFrame)
         self.setAcceptDrops(True)
         self.bg = self.scene_.addRect(QRectF(0, 0, 1920, 1080), Qt.PenStyle.NoPen, QBrush(QColor("#000")))
-        self.video = QGraphicsVideoItem()
-        self.scene_.addItem(self.video)
-        self.image = QGraphicsPixmapItem()
+        # 映像はこの枠の中だけに見える（ズームしてもはみ出さない）
+        self.frame = QGraphicsRectItem(QRectF(0, 0, 1920, 1080))
+        self.frame.setPen(Qt.PenStyle.NoPen)
+        self.frame.setFlag(QGraphicsItem.GraphicsItemFlag.ItemClipsChildrenToShape, True)
+        self.scene_.addItem(self.frame)
+        self.video = QGraphicsVideoItem(self.frame)
+        self.image = QGraphicsPixmapItem(self.frame)
         self.image.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
-        self.scene_.addItem(self.image)
-        self.chara = QGraphicsPixmapItem()
-        self.chara.setZValue(5)
-        self.chara.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
-        self.scene_.addItem(self.chara)
-        self.telops: list[QGraphicsPixmapItem] = []
+        self.pools: dict[str, list[QGraphicsPixmapItem]] = {}
         self.hint = QGraphicsTextItem()
         self.hint.setDefaultTextColor(QColor("#9aa0a8"))
         self.scene_.addItem(self.hint)
@@ -108,6 +108,7 @@ class PreviewView(QGraphicsView):
         self.W, self.H = W, H
         self.scene_.setSceneRect(0, 0, W, H)
         self.bg.setRect(QRectF(0, 0, W, H))
+        self.frame.setRect(QRectF(0, 0, W, H))
         self.video.setSize(QSizeF(W, H))
         f = QFont()
         f.setPixelSize(int(min(W, H) * 0.045))
@@ -126,15 +127,16 @@ class PreviewView(QGraphicsView):
         super().resizeEvent(e)
         self.fit()
 
-    def show_telops(self, items):
-        """items: [(QPixmap, x, y)]"""
-        while len(self.telops) < len(items):
+    def show_pool(self, name, items, z):
+        """items: [(QPixmap, x, y)] を重ねて表示（立ち絵 z=5・画像 z=7・テロップ z=10）"""
+        pool = self.pools.setdefault(name, [])
+        while len(pool) < len(items):
             it = QGraphicsPixmapItem()
-            it.setZValue(10)
+            it.setZValue(z)
             it.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
             self.scene_.addItem(it)
-            self.telops.append(it)
-        for k, it in enumerate(self.telops):
+            pool.append(it)
+        for k, it in enumerate(pool):
             if k < len(items):
                 pm, x, y = items[k]
                 it.setPixmap(pm)
@@ -169,7 +171,8 @@ class Engine(QObject):
         self.t = 0.0
         self.playing = False
         self.vslot = MediaSlot(self, view.video)
-        self.voslot = MediaSlot(self)
+        self.voslots = [MediaSlot(self), MediaSlot(self)]     # 声（掛け合いで重なっても 2 つまで）
+        self.seslots = [MediaSlot(self), MediaSlot(self)]     # 効果音
         self.bslot = MediaSlot(self, loop=True)
         self.clock = QElapsedTimer()
         self.t_at_start = 0.0
@@ -217,7 +220,7 @@ class Engine(QObject):
             return
         self.playing = False
         self.timer.stop()
-        for s in (self.vslot, self.voslot, self.bslot):
+        for s in [self.vslot, self.bslot] + self.voslots + self.seslots:
             s.pause()
         self.playing_changed.emit(False)
         self.refresh()
@@ -277,6 +280,35 @@ class Engine(QObject):
             self._telop_cache[key] = v
         return v
 
+    def _assign(self, slots, items):
+        """再生するもの [(key, path, pos, volume)] を再生機に割り当てる"""
+        keys = {k for k, *_ in items}
+        free = []
+        for sl in slots:
+            if sl.key not in keys:
+                sl.pause()
+                sl.key = None
+                free.append(sl)
+        for key, path, pos, vol in items:
+            sl = next((x for x in slots if x.key == key), None)
+            if sl is None:
+                if not free:
+                    continue
+                sl = free.pop(0)
+                sl.key = key
+            sl.set_volume(min(1.0, vol))
+            sl.sync(path, pos, True, tol=0.25)
+
+    def _overlay_pm(self, path, scale):
+        key = ("ov", path, scale, self.view.W)
+        pm = self._chara_cache.get(key)
+        if pm is None:
+            pm = QPixmap(path)
+            if not pm.isNull():
+                pm = pm.scaledToWidth(max(2, int(self.view.W * scale)), Qt.TransformationMode.SmoothTransformation)
+            self._chara_cache[key] = pm
+        return pm
+
     def _chara_pm(self, path, size, flip):
         key = (path, size, flip, self.view.H)
         pm = self._chara_cache.get(key)
@@ -291,14 +323,15 @@ class Engine(QObject):
             self._chara_cache[key] = pm
         return pm
 
-    def speaking(self, t):
-        """t の時点で口を開けるか"""
-        voice = next((v for v in self.proj.voices if v.start <= t < v.end), None)
+    def speaking(self, t, cast):
+        """t の時点で、そのキャストが口を開けるか"""
+        voice = next((v for v in self.proj.voices if v.start <= t < v.end
+                      and (self.proj.cast_of_voice(v) is cast)), None)
         if voice is None:
             return False
         env = self.cache.envelope(voice.path) if self.cache else None
         if env:
-            fr = lip_frames(env, self.proj.chara.sens)
+            fr = lip_frames(env, cast.sens)
             i = int((t - voice.start) * ENV_RATE)
             return 0 <= i < len(fr) and fr[i]
         return int(t * 8) % 2 == 0      # 波形の準備中はとりあえずパクパク
@@ -308,7 +341,7 @@ class Engine(QObject):
         if P is None:
             return
         t, play = self.t, self.playing
-        empty = not (P.clips or P.voices or P.telops or P.bgm.path or P.chara.path)
+        empty = not (P.clips or P.voices or P.telops or P.bgm.path or P.casts or P.overlays)
         self.view.hint.setVisible(empty)
 
         # 映像
@@ -333,41 +366,62 @@ class Engine(QObject):
                 self.vslot.set_volume(c.volume if c.has_audio else 0.0)
                 self.vslot.sync(c.path, c.in_s + max(0.0, local), play and not beyond)
 
-        # 立ち絵
-        ch = P.chara
-        pm = self._chara_pm(ch.path, ch.size, ch.flip) if ch.path else None
-        if pm is None or pm.isNull():
-            self.view.chara.hide()
-        else:
-            talk = self.speaking(t)
+        # ズーム
+        z, zx, zy = 1.0, 0.5, 0.5
+        for o in P.overlays:
+            if o.kind == "zoom" and o.start <= t < o.end:
+                ramp = min(1.0, min(t - o.start, o.end - t) / 0.35)
+                z, zx, zy = 1 + (o.zoom - 1) * ramp, o.x, o.y
+                break
+        W, H = self.view.W, self.view.H
+        tr = QTransform()
+        if z > 1.001:
+            ox, oy = (W - W / z) * zx, (H - H / z) * zy
+            tr.translate(-ox * z, -oy * z)
+            tr.scale(z, z)
+        self.view.video.setTransform(tr)
+        self.view.image.setTransform(tr)
+
+        # 立ち絵（キャストごと）
+        charas = []
+        for ch in P.casts:
+            pm = self._chara_pm(ch.path, ch.size, ch.flip) if ch.path else None
+            if pm is None or pm.isNull():
+                continue
+            talk = self.speaking(t, ch)
             dy = 0
             if talk and ch.path_open:
                 po = self._chara_pm(ch.path_open, ch.size, ch.flip)
                 if not po.isNull():
                     pm = po
             elif talk:
-                dy = -max(2, int(self.view.H * 0.015))
-            W, H = self.view.W, self.view.H
+                dy = -max(2, int(H * 0.015))
             mx = int(W * 0.02)
             x = {"left": mx, "center": (W - pm.width()) // 2}.get(ch.position, W - pm.width() - mx)
-            self.view.chara.setPixmap(pm)
-            self.view.chara.setPos(x, H - pm.height() + dy)
-            self.view.chara.show()
+            charas.append((pm, x, H - pm.height() + dy))
+        self.view.show_pool("chara", charas, 5)
+
+        # 重ねる画像
+        ims = []
+        for o in P.overlays:
+            if o.kind == "image" and o.start <= t < o.end and o.path:
+                pm = self._overlay_pm(o.path, o.scale)
+                if not pm.isNull():
+                    ims.append((pm, int(o.x * W - pm.width() / 2), int(o.y * H - pm.height() / 2)))
+        self.view.show_pool("overlay", ims, 7)
 
         # テロップ
-        self.view.show_telops([self._telop(tp) for tp in P.telops
-                               if tp.start <= t < tp.end and tp.text.strip()])
+        self.view.show_pool("telop", [self._telop(tp) for tp in P.telops
+                                      if tp.start <= t < tp.end and tp.text.strip()], 10)
 
-        # 声
-        voice = next((v for v in P.voices if v.start <= t < v.end), None)
-        if play and voice is not None:
-            if self.voslot.key != voice.uid:
-                self.voslot.key = voice.uid
-            self.voslot.set_volume(voice.volume)
-            self.voslot.sync(voice.path, t - voice.start, True, tol=0.25)
-        else:
-            self.voslot.pause()
-            self.voslot.key = None
+        # 声（重なっていれば 2 つまで）
+        active = [v for v in P.voices if v.start <= t < v.end][:2] if play else []
+        self._assign(self.voslots, [(v.uid, v.path, t - v.start, v.volume) for v in active])
+        voice = active[0] if active else None
+
+        # 効果音
+        ses = [o for o in P.overlays if o.kind == "sound" and o.start <= t < o.end][:2] if play else []
+        self._assign(self.seslots, [(o.uid, o.path, t - o.start, o.volume) for o in ses])
 
         # BGM
         b = P.bgm

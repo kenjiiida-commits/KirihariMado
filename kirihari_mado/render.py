@@ -145,38 +145,76 @@ def build_command(proj: Project, out_path: str, workdir: str,
 
     cur = "vb"
 
-    # ---- 立ち絵（口パク）----
-    ch = proj.chara
-    if ch.path and os.path.exists(ch.path):
+    # ---- ズーム（画面の一部を大きく）----
+    zooms = [o for o in proj.overlays if o.kind == "zoom" and o.end > o.start and o.zoom > 1.001]
+    if zooms:
+        def nest(items, default):
+            e = default
+            for cond, val in reversed(items):
+                e = f"if({cond},{val},{e})"
+            return e
+        zs, xs, ys = [], [], []
+        for o in zooms:
+            cond = f"between(it,{o.start:.3f},{o.end:.3f})"
+            ramp = f"min(1,min(it-{o.start:.3f},{o.end:.3f}-it)/0.35)"
+            zs.append((cond, f"1+{o.zoom - 1:.3f}*{ramp}"))
+            xs.append((cond, f"(iw-iw/zoom)*{o.x:.3f}"))
+            ys.append((cond, f"(ih-ih/zoom)*{o.y:.3f}"))
+        fc.append(f"[{cur}]zoompan=z='{nest(zs, 1)}':x='{nest(xs, 0)}':y='{nest(ys, 0)}'"
+                  f":d=1:s={W}x{H}:fps={FPS},format=yuv420p[vz]")
+        cur = "vz"
+
+    # ---- 立ち絵（口パク）：キャストごと ----
+    for ci, ch in enumerate(proj.casts):
+        if not (ch.path and os.path.exists(ch.path)):
+            continue
         img = QImage(ch.path)
-        if not img.isNull() and img.height() > 0:
-            ch_h = max(2, int(H * ch.size) // 2 * 2)
-            ch_w = max(2, int(img.width() * ch_h / img.height()) // 2 * 2)
-            mx = int(W * 0.02)
-            cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx)
-            cy = H - ch_h
-            flip = ",hflip" if ch.flip else ""
-            spans = open_intervals(proj) if proj.voices else []
-            expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
-            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path]
-            ic = n_in
-            n_in += 1
-            fc.append(f"[{ic}:v]scale={ch_w}:{ch_h}{flip},format=rgba[chc]")
-            has_open = ch.path_open and os.path.exists(ch.path_open)
-            if has_open:
-                fc.append(f"[{cur}][chc]overlay={cx}:{cy}[vch]")
-                cur = "vch"
-                if spans:
-                    args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path_open]
-                    io = n_in
-                    n_in += 1
-                    fc.append(f"[{io}:v]scale={ch_w}:{ch_h}{flip},format=rgba[cho]")
-                    fc.append(f"[{cur}][cho]overlay={cx}:{cy}:enable='{expr}'[vch2]")
-                    cur = "vch2"
-            else:  # 画像 1 枚：しゃべっている間ぴょこぴょこ
-                bob = max(2, int(H * 0.015))
-                fc.append(f"[{cur}][chc]overlay=x={cx}:y='{cy}-{bob}*gt({expr},0)':eval=frame[vch]")
-                cur = "vch"
+        if img.isNull() or img.height() <= 0:
+            continue
+        ch_h = max(2, int(H * ch.size) // 2 * 2)
+        ch_w = max(2, int(img.width() * ch_h / img.height()) // 2 * 2)
+        mx = int(W * 0.02)
+        cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx)
+        cy = H - ch_h
+        flip = ",hflip" if ch.flip else ""
+        spans = open_intervals(proj, ch) if proj.voices else []
+        expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
+        args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path]
+        ic = n_in
+        n_in += 1
+        fc.append(f"[{ic}:v]scale={ch_w}:{ch_h}{flip},format=rgba[chc{ci}]")
+        has_open = ch.path_open and os.path.exists(ch.path_open)
+        if has_open:
+            fc.append(f"[{cur}][chc{ci}]overlay={cx}:{cy}[vch{ci}]")
+            cur = f"vch{ci}"
+            if spans:
+                args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path_open]
+                io = n_in
+                n_in += 1
+                fc.append(f"[{io}:v]scale={ch_w}:{ch_h}{flip},format=rgba[cho{ci}]")
+                fc.append(f"[{cur}][cho{ci}]overlay={cx}:{cy}:enable='{expr}'[vcho{ci}]")
+                cur = f"vcho{ci}"
+        else:  # 画像 1 枚：しゃべっている間ぴょこぴょこ
+            bob = max(2, int(H * 0.015))
+            fc.append(f"[{cur}][chc{ci}]overlay=x={cx}:y='{cy}-{bob}*gt({expr},0)':eval=frame[vch{ci}]")
+            cur = f"vch{ci}"
+
+    # ---- 重ねる画像 ----
+    for k, o in enumerate(proj.overlays):
+        if o.kind != "image" or not os.path.exists(o.path) or o.end <= o.start:
+            continue
+        im = QImage(o.path)
+        if im.isNull() or im.width() <= 0:
+            continue
+        ow = max(2, int(W * o.scale) // 2 * 2)
+        oh = max(2, int(im.height() * ow / im.width()) // 2 * 2)
+        ox, oy = int(o.x * W - ow / 2), int(o.y * H - oh / 2)
+        args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", o.path]
+        idx = n_in
+        n_in += 1
+        fc.append(f"[{idx}:v]scale={ow}:{oh},format=rgba[ov{k}]")
+        fc.append(f"[{cur}][ov{k}]overlay={ox}:{oy}:enable='between(t,{_f(o.start)},{_f(o.end)})'[vo{k}]")
+        cur = f"vo{k}"
 
     # ---- テロップ ----
     for k, tp in enumerate(proj.telops):
@@ -211,6 +249,18 @@ def build_command(proj: Project, out_path: str, workdir: str,
         else:
             fc.append("[vmix0]anull[vmix]")
         mix.append("[vmix]")
+
+    # ---- 効果音 ----
+    for k, o in enumerate(proj.overlays):
+        if o.kind != "sound" or not os.path.exists(o.path):
+            continue
+        args += ["-i", o.path]
+        idx = n_in
+        n_in += 1
+        ms = int(round(o.start * 1000))
+        fc.append(f"[{idx}:a]{AFMT},volume={o.volume:.2f},atrim=duration={_f(o.end - o.start)},"
+                  f"adelay={ms}:all=1[se{k}]")
+        mix.append(f"[se{k}]")
 
     # ---- BGM ----
     if proj.bgm.path:

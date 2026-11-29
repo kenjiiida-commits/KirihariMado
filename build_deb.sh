@@ -28,7 +28,11 @@ Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/KirihariMado
 Description: Simple video editor for YouTube creators
  Kirihari-mado is an easy video editor for Ubuntu, designed for
- people moving from Windows. Cut and join clips, add captions,
+ people moving from Windows. Write a script and it creates the
+ voices with VOICEVOX, with captions and chapters. Supports
+ dialogue between several characters, sound effects, image
+ overlays, zoom, and a posting helper (chapters, description
+ with credits, SRT subtitles). Cut and join clips, add captions,
  place VOICEVOX voice files (captions are created automatically
  from the lines), show a talking character with lip sync, cut
  silent or frozen parts automatically, add background music with

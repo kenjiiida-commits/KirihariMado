@@ -9,11 +9,13 @@ from PySide6.QtWidgets import QWidget, QMenu
 
 from .media import fmt_time
 
-ROWS = [("clip", "🎬 映像"), ("voice", "🗣 声"), ("telop", "💬 テロップ"), ("chara", "🧍 立ち絵"), ("bgm", "♪ BGM")]
-COLORS = {"clip": "#3d7bd9", "image": "#2f9bb0", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7", "chara": "#c25a8c"}
+ROWS = [("clip", "🎬 映像"), ("voice", "🗣 声"), ("telop", "💬 テロップ"), ("overlay", "✨ 重ね"),
+        ("chara", "🧍 キャラ"), ("bgm", "♪ BGM")]
+COLORS = {"clip": "#3d7bd9", "image": "#2f9bb0", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7", "chara": "#c25a8c",
+          "ov_image": "#5a8f3c", "ov_sound": "#b0475a", "ov_zoom": "#6a6a6a"}
 HEAD_W = 96
 RULER_H = 26
-ROW_H = {"clip": 66, "voice": 38, "telop": 36, "chara": 28, "bgm": 28}
+ROW_H = {"clip": 66, "voice": 38, "telop": 36, "overlay": 34, "chara": 36, "bgm": 26}
 EDGE = 7          # 端をつまめる幅(px)
 SNAP = 8          # 吸い付く距離(px)
 
@@ -86,6 +88,8 @@ class Timeline(QWidget):
     def _lanes(self, kind):
         if kind == "voice":
             items = [(v.start, v.end) for v in self.proj.voices]
+        elif kind == "overlay":
+            items = [(o.start, o.end) for o in self.proj.overlays]
         else:
             items = [(t.start, t.end) for t in self.proj.telops]
         ends, lane_of = [], {}
@@ -114,7 +118,7 @@ class Timeline(QWidget):
             out.append(("clip", i, t, t + c.length,
                         QRectF(self.x_of(t), top + 3, max(4.0, c.length * self.pps - 2), ROW_H["clip"] - 6)))
             t += c.length
-        for kind, items in (("voice", p.voices), ("telop", p.telops)):
+        for kind, items in (("voice", p.voices), ("telop", p.telops), ("overlay", p.overlays)):
             lanes = self._lanes(kind)
             top = self.row_top(kind)
             for i, it in enumerate(items):
@@ -124,23 +128,36 @@ class Timeline(QWidget):
                             QRectF(self.x_of(it.start), top + 3 + ln * h,
                                    max(4.0, (it.end - it.start) * self.pps - 2), h - (1 if n > 1 else 0))))
         L = max(p.total_length(), 1.0)
-        for kind, on in (("chara", bool(p.chara.path)), ("bgm", bool(p.bgm.path))):
-            if on:
-                top = self.row_top(kind)
-                out.append((kind, 0, 0.0, L, QRectF(self.x_of(0), top + 3, L * self.pps - 2, ROW_H[kind] - 6)))
+        n = len(p.casts)
+        if n:
+            top = self.row_top("chara")
+            h = (ROW_H["chara"] - 6) / n
+            for i in range(n):
+                out.append(("chara", i, 0.0, L, QRectF(self.x_of(0), top + 3 + i * h, L * self.pps - 2,
+                                                       h - (1 if n > 1 else 0))))
+        if p.bgm.path:
+            top = self.row_top("bgm")
+            out.append(("bgm", 0, 0.0, L, QRectF(self.x_of(0), top + 3, L * self.pps - 2, ROW_H["bgm"] - 6)))
         return out
+
+    def _trimmable(self, kind, idx):
+        if kind == "clip":
+            return True
+        if kind == "telop":
+            return not self.proj.telops[idx].voice_uid
+        if kind == "overlay":
+            return self.proj.overlays[idx].kind != "sound"
+        return False
 
     def hit(self, pos):
         for kind, idx, st, en, r in reversed(self.blocks()):
             if r.adjusted(-2, 0, 2, 0).contains(pos):
                 part = "body"
-                if kind in ("clip", "telop") and r.width() > EDGE * 3:
+                if self._trimmable(kind, idx) and r.width() > EDGE * 3:
                     if pos.x() - r.left() <= EDGE:
                         part = "left"
                     elif r.right() - pos.x() <= EDGE:
                         part = "right"
-                if kind == "telop" and part != "body" and self.proj.telops[idx].voice_uid:
-                    part = "body"
                 return kind, idx, part
         return None
 
@@ -157,6 +174,11 @@ class Timeline(QWidget):
         for i, tp in enumerate(self.proj.telops):
             if exclude != ("telop", i):
                 pts += [tp.start, tp.end]
+        for i, o in enumerate(self.proj.overlays):
+            if exclude != ("overlay", i):
+                pts += [o.start, o.end]
+        for c in self.proj.chapters:
+            pts.append(c.t)
         return pts
 
     def snap(self, t, exclude=None, extra_len=None):
@@ -221,8 +243,7 @@ class Timeline(QWidget):
                 p.setPen(QPen(QColor("#ffffff"), 2))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawRoundedRect(r, 5, 5)
-            if kind in ("clip", "telop") and r.width() > EDGE * 3 \
-                    and not (kind == "telop" and self.proj.telops[idx].voice_uid):
+            if self._trimmable(kind, idx) and r.width() > EDGE * 3:
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(QColor(255, 255, 255, 90 if is_sel else 45))
                 p.drawRoundedRect(QRectF(r.left() + 1, r.top() + 4, 4, r.height() - 8), 2, 2)
@@ -265,6 +286,19 @@ class Timeline(QWidget):
             p.setPen(QColor("#e0e0e0"))
             p.drawText(QRectF(8, top, HEAD_W - 12, ROW_H[k]), Qt.AlignmentFlag.AlignVCenter, name)
         p.fillRect(QRectF(0, 0, HEAD_W - 2, RULER_H), QColor("#141517"))
+        # チャプターの目印
+        p.setFont(small)
+        for c in self.proj.chapters if self.proj else []:
+            x = self.x_of(c.t)
+            p.setPen(QPen(QColor("#4fc3f7"), 1, Qt.PenStyle.DashLine))
+            p.drawLine(QPointF(x, RULER_H), QPointF(x, self.height()))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor("#0288d1"))
+            tw = p.fontMetrics().horizontalAdvance(c.title) + 12
+            p.drawRoundedRect(QRectF(x, 1, tw, RULER_H - 10), 3, 3)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(QRectF(x + 6, 1, tw, RULER_H - 10), Qt.AlignmentFlag.AlignVCenter, c.title)
+        p.setFont(f)
         # 再生位置
         x = self.x_of(self.playhead)
         p.setPen(QPen(QColor("#ff4d4d"), 2))
@@ -286,7 +320,15 @@ class Timeline(QWidget):
             t = pr.telops[idx]
             return ("🔗" if t.voice_uid else "") + t.text.replace("\n", " "), COLORS["telop"]
         if kind == "chara":
-            return os.path.basename(pr.chara.path) + ("（口パク）" if pr.chara.path_open else ""), COLORS["chara"]
+            c = pr.casts[idx]
+            img = os.path.basename(c.path) if c.path else "立ち絵なし"
+            return f"{c.name}：{img}" + ("（口パク）" if c.path_open else ""), COLORS["chara"]
+        if kind == "overlay":
+            o = pr.overlays[idx]
+            if o.kind == "zoom":
+                return f"🔍 ズーム ×{o.zoom:.1f}", COLORS["ov_zoom"]
+            icon = "🔊 " if o.kind == "sound" else "🖼 "
+            return icon + os.path.splitext(os.path.basename(o.path))[0], COLORS["ov_" + o.kind]
         return os.path.basename(pr.bgm.path), COLORS["bgm"]
 
     # ---- サムネイルと波形 ----
@@ -360,6 +402,14 @@ class Timeline(QWidget):
             return
         pos = e.position()
         t = self.t_of(pos.x())
+        if e.button() == Qt.MouseButton.RightButton and pos.y() < RULER_H:
+            for i, c in enumerate(self.proj.chapters):
+                if abs(self.x_of(c.t) - pos.x()) < 40 and pos.x() >= self.x_of(c.t) - 6:
+                    menu = QMenu(self)
+                    self.context.emit("chapter", i, t, menu)
+                    if not menu.isEmpty():
+                        menu.exec(e.globalPosition().toPoint())
+                    return
         if e.button() == Qt.MouseButton.RightButton:
             h = self.hit(pos)
             kind, idx = (h[0], h[1]) if h else ("", -1)
@@ -396,6 +446,9 @@ class Timeline(QWidget):
             d["grab"] = t - d["off"]
         elif kind == "voice":
             d.update(mode="move", st0=self.proj.voices[idx].start)
+        elif kind == "overlay":
+            o = self.proj.overlays[idx]
+            d.update(mode={"left": "trim_l", "right": "trim_r"}.get(part, "move"), st0=o.start, en0=o.end)
         elif kind == "telop":
             tp = self.proj.telops[idx]
             v = self.proj.voice_by_uid(tp.voice_uid) if tp.voice_uid else None
@@ -471,17 +524,17 @@ class Timeline(QWidget):
             v.start = round(self.snap(d["st0"] + dt, ("voice", idx), v.length), 2)
             P.sync_linked_telops()
             self.hint.emit(f"声の開始 {fmt_time(v.start)}")
-        elif kind == "telop":
-            tp = P.telops[idx]
+        elif kind in ("telop", "overlay"):
+            tp = P.telops[idx] if kind == "telop" else P.overlays[idx]
             if d["mode"] == "move":
                 L = d["en0"] - d["st0"]
-                tp.start = round(self.snap(d["st0"] + dt, ("telop", idx), L), 2)
+                tp.start = round(self.snap(d["st0"] + dt, (kind, idx), L), 2)
                 tp.end = tp.start + L
             elif d["mode"] == "trim_l":
-                tp.start = round(min(self.snap(d["st0"] + dt, ("telop", idx)), tp.end - 0.1), 2)
+                tp.start = round(min(self.snap(d["st0"] + dt, (kind, idx)), tp.end - 0.1), 2)
             else:
-                tp.end = round(max(self.snap(d["en0"] + dt, ("telop", idx)), tp.start + 0.1), 2)
-            self.hint.emit(f"テロップ {fmt_time(tp.start)} 〜 {fmt_time(tp.end)}")
+                tp.end = round(max(self.snap(d["en0"] + dt, (kind, idx)), tp.start + 0.1), 2)
+            self.hint.emit(f"{'テロップ' if kind == 'telop' else '重ね'} {fmt_time(tp.start)} 〜 {fmt_time(tp.end)}")
         self.relayout()
         self.seek.emit(self.playhead)   # プレビューを更新
 
@@ -532,9 +585,12 @@ class Timeline(QWidget):
         elif kind in ("voice", "telop"):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             self.hint.emit("ドラッグで時間を動かせます ／ ダブルクリックで文字を直す ／ 右クリックでメニュー")
+        elif kind == "overlay":
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+            self.hint.emit("ドラッグで時間を動かせます ／ 端をつまむと長さを変更 ／ 位置や大きさは右側で変えられます")
         elif kind == "chara":
             self.setCursor(Qt.CursorShape.ArrowCursor)
-            self.hint.emit("立ち絵はクリックすると右側で位置・大きさ・口パクの感度を変えられます")
+            self.hint.emit("キャラはクリックすると右側で名前・テロップの色・立ち絵・位置を変えられます")
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.hint.emit("BGM はクリックすると右側で音量などを変えられます")

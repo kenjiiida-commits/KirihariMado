@@ -13,7 +13,7 @@ import time
 from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QColorDialog, QComboBox, QDoubleSpinBox,
+    QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QMenu, QColorDialog, QComboBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QToolBar, QVBoxLayout,
@@ -25,7 +25,8 @@ from .media import (AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, VOICE_EXT, ext, fmt_time,
                     probe, tools_ok, voicevox_text)
 from .bgremove import has_transparent_edge, output_path, remove_bg
 from .analysis import MODES, MediaCache, detect_args, keep_segments, parse_detect
-from .model import RESOLUTIONS, Chara, Clip, Project, Telop, Voice, new_uid
+from .model import (CAST_COLORS, CAST_POSITIONS, RESOLUTIONS, Cast, Chapter, Clip, Overlay, Project, Telop,
+                    Voice, new_uid)
 from .preview import Engine, PreviewView
 from .render import build_command
 from .timeline import Timeline
@@ -278,9 +279,10 @@ class MainWindow(QMainWindow):
         self.page_voice = self._page_voice()
         self.page_telop = self._page_telop()
         self.page_bgm = self._page_bgm()
-        self.page_chara = self._page_chara()
+        self.page_chara = self._page_cast()
+        self.page_overlay = self._page_overlay()
         for pg in (self.page_start, self.page_clip, self.page_voice, self.page_telop, self.page_bgm,
-                   self.page_chara):
+                   self.page_chara, self.page_overlay):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -314,13 +316,21 @@ class MainWindow(QMainWindow):
 
         tools = QHBoxLayout()
         tools.addWidget(small_button("＋ 動画・画像", self.add_clips, "背景・録画・画像を入れる"))
+        tools.addWidget(small_button("📜 台本から声", self.open_script, "台本を書くと VOICEVOX で声を作って並べる"))
         tools.addWidget(small_button("＋ 声", self.add_voices, "VOICEVOX で書き出した .wav を入れる"))
         self.auto_telop = QCheckBox("テロップも自動で")
         self.auto_telop.setChecked(True)
         self.auto_telop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         tools.addWidget(self.auto_telop)
         tools.addWidget(small_button("＋ テロップ", self.add_telop, "再生位置にテロップを入れる"))
-        tools.addWidget(small_button("🧍 立ち絵", self.choose_chara, "ずんだもんなどの立ち絵（口パク）を入れる"))
+        self.ov_btn = small_button("✨ 重ね ▾", lambda: None, "効果音・画像・ズームを入れる")
+        ov_menu = QMenu(self)
+        ov_menu.addAction("🔊 効果音を入れる", self.add_sound)
+        ov_menu.addAction("🖼 画像を重ねる", self.add_overlay_image)
+        ov_menu.addAction("🔍 ズームを入れる", self.add_zoom)
+        self.ov_btn.setMenu(ov_menu)
+        tools.addWidget(self.ov_btn)
+        tools.addWidget(small_button("🧍 キャラ", self.add_cast, "話す人（立ち絵・テロップの色）を追加"))
         tools.addWidget(small_button("♪ BGM", self.choose_bgm))
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.VLine)
@@ -331,6 +341,7 @@ class MainWindow(QMainWindow):
         tools.addWidget(self.del_btn)
         tools.addWidget(small_button("🔇 無音カット", self.silence_cut,
                                      "選んだ動画の、音がない所・画面が止まっている所を自動で切る"))
+        tools.addWidget(small_button("🔖 チャプター", self.add_chapter, "赤い線の所にチャプター（目次）を入れる"))
         tools.addStretch()
         self.total_label = QLabel()
         tools.addWidget(self.total_label)
@@ -405,6 +416,13 @@ class MainWindow(QMainWindow):
         self.res_combo.currentTextChanged.connect(self.on_resolution)
         tb.addWidget(self.res_combo)
         tb.addWidget(QLabel("  "))
+        po = QPushButton("📝 投稿の準備")
+        po.setStyleSheet("QPushButton{padding:6px 12px;}")
+        po.setToolTip("チャプター・概要欄・字幕ファイルを作る")
+        po.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        po.clicked.connect(self.open_post)
+        tb.addWidget(po)
+        tb.addWidget(QLabel(" "))
         th = QPushButton("🖼 サムネイル")
         th.setStyleSheet("QPushButton{padding:6px 12px;}")
         th.setToolTip("YouTube 用のサムネイル画像（1280×720）を作る")
@@ -454,15 +472,18 @@ class MainWindow(QMainWindow):
         l.addSpacing(6)
         l.addWidget(big_button("① 動画・画像を入れる", self.add_clips, "背景にする画像、画面録画、撮った動画など"))
         l.addWidget(note_label("背景・立ち絵・画面録画など。下の「🎬 映像」に並びます。"))
-        l.addWidget(big_button("② 声を入れる（VOICEVOX）", self.add_voices))
-        l.addWidget(note_label("書き出した .wav をまとめて選ぶと、順番に並んでテロップも自動でできます。"))
-        l.addWidget(big_button("③ 立ち絵を入れる（口パク）", self.choose_chara))
-        l.addWidget(note_label("口を閉じた絵と開いた絵（PNG）を入れると、声に合わせて口が動きます。"))
+        l.addWidget(big_button("② 台本から声を作る（VOICEVOX）", self.open_script))
+        l.addWidget(note_label("「ずんだもん：こんにちは」のように台本を書くと、声・テロップ・チャプターが自動でできます。"
+                               "書き出した .wav を「＋ 声」で入れることもできます。"))
+        l.addWidget(big_button("③ キャラの立ち絵を入れる（口パク）", self.add_cast))
+        l.addWidget(note_label("話す人ごとに立ち絵とテロップの色を決められます。声に合わせて口が動きます。"))
         l.addWidget(big_button("④ BGM を入れる", self.choose_bgm))
         l.addWidget(note_label("動画の長さに合わせて自動でくり返します。"))
         l.addWidget(big_button("⑤ 動画を書き出す", self.export))
         l.addWidget(big_button("⑥ サムネイルを作る", self.open_thumbnail))
         l.addWidget(note_label("今の場面を背景に、大きな文字と立ち絵で YouTube 用のサムネイルを作ります。"))
+        l.addWidget(big_button("⑦ 投稿の準備", self.open_post))
+        l.addWidget(note_label("チャプター・概要欄（クレジット表記つき）・字幕ファイルを作ります。"))
         l.addSpacing(12)
         g = QGroupBox("操作のコツ")
         gl = QVBoxLayout(g)
@@ -477,6 +498,7 @@ class MainWindow(QMainWindow):
             "・Ctrl+マウスホイール：タイムラインの拡大\n"
             "・Ctrl+Z：元に戻す\n"
             "・🔇無音カット：しゃべっていない所・画面が止まった所をまとめて切る\n"
+            "・✨重ね：効果音・画像・ズームを赤い線の所に入れる\n"
             "・1 分ごとに自動保存。落ちても次に起動したとき復元できます")
         tips.setWordWrap(True)
         gl.addWidget(tips)
@@ -539,7 +561,10 @@ class MainWindow(QMainWindow):
         self.voice_vol = QSlider(Qt.Orientation.Horizontal)
         self.voice_vol.setRange(0, 100)
         self.voice_vol_label = QLabel()
+        self.voice_cast = QComboBox()
+        self.voice_cast.setToolTip("この声を話すキャラ（立ち絵の口パクとテロップの色が変わります）")
         f.addRow("セリフ", self.voice_text)
+        f.addRow("話す人", self.voice_cast)
         f.addRow("始まる時間", self.voice_start)
         f.addRow("長さ", self.voice_len)
         vr = QHBoxLayout()
@@ -563,6 +588,7 @@ class MainWindow(QMainWindow):
         self.voice_text.textEdited.connect(self.on_voice_edit)
         self.voice_start.valueChanged.connect(self.on_voice_edit)
         self.voice_vol.valueChanged.connect(self.on_voice_edit)
+        self.voice_cast.currentIndexChanged.connect(self.on_voice_cast)
         return w
 
     def _page_telop(self):
@@ -643,11 +669,26 @@ class MainWindow(QMainWindow):
         self.bgm_duck.toggled.connect(self.on_bgm_edit)
         return w
 
-    def _page_chara(self):
+    def _page_cast(self):
         w = QWidget()
         l = QVBoxLayout(w)
-        l.addWidget(title_label("🧍 立ち絵"))
+        l.addWidget(title_label("🧍 キャラ（話す人）"))
         f = QFormLayout()
+        self.cs_name = QLineEdit()
+        self.cs_name.setPlaceholderText("例：ずんだもん")
+        self.cs_voice = QLabel()
+        self.cs_voice.setWordWrap(True)
+        cr = QHBoxLayout()
+        self.cs_color = QPushButton()
+        self.cs_outline = QPushButton()
+        self.cs_color.clicked.connect(lambda: self.pick_cast_color("color"))
+        self.cs_outline.clicked.connect(lambda: self.pick_cast_color("outline"))
+        cr.addWidget(self.cs_color)
+        cr.addWidget(QLabel("ふち"))
+        cr.addWidget(self.cs_outline)
+        f.addRow("名前", self.cs_name)
+        f.addRow("声", self.cs_voice)
+        f.addRow("テロップの色", cr)
         self.ch_close = QLabel()
         self.ch_close.setWordWrap(True)
         self.ch_open = QLabel()
@@ -655,6 +696,7 @@ class MainWindow(QMainWindow):
         r1 = QHBoxLayout()
         r1.addWidget(self.ch_close, 1)
         r1.addWidget(small_button("選ぶ", lambda: self.pick_chara_image("path")))
+        r1.addWidget(small_button("なし", lambda: self.set_chara_attr("path", "")))
         r2 = QHBoxLayout()
         r2.addWidget(self.ch_open, 1)
         r2.addWidget(small_button("選ぶ", lambda: self.pick_chara_image("path_open")))
@@ -682,17 +724,65 @@ class MainWindow(QMainWindow):
         f.addRow("口パクの感度", se)
         l.addLayout(f)
         l.addWidget(note_label(
-            "生成 AI の絵は「白い背景」などの単色で作ると、🪄で背景をきれいに消せます。\n"
-            "口を開けた絵が無いときは、しゃべっている間ぴょこぴょこ動きます。"
-            "口パクさせたいときは、閉じた絵をコピーして口だけ描き替えると、ずれずに作れます。"))
+            "このキャラの声（台本で「名前：」を付けた行）のときだけ口が動き、テロップもこの色になります。\n"
+            "生成 AI の絵は「白い背景」などの単色で作ると、🪄で背景をきれいに消せます。"))
         l.addWidget(big_button("🪄 背景を透明にする", self.chara_transparent))
-        l.addWidget(big_button("▶ 声の所から再生して確認", self.play_first_voice))
-        l.addWidget(big_button("🗑 立ち絵を外す", self.delete_selected))
+        l.addWidget(big_button("🎨 テロップの色をこのキャラの声に反映", self.apply_cast_colors))
+        l.addWidget(big_button("▶ このキャラの声から再生", self.play_first_voice))
+        l.addWidget(big_button("＋ キャラを追加", self.add_cast))
+        l.addWidget(big_button("🗑 このキャラを外す", self.delete_selected))
         l.addStretch()
+        self.cs_name.editingFinished.connect(self.on_cast_name)
         self.ch_pos.currentIndexChanged.connect(self.on_chara_edit)
         self.ch_size.valueChanged.connect(self.on_chara_edit)
         self.ch_flip.toggled.connect(self.on_chara_edit)
         self.ch_sens.valueChanged.connect(self.on_chara_edit)
+        return w
+
+    def _page_overlay(self):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        self.ov_title = title_label("✨ 重ね")
+        l.addWidget(self.ov_title)
+        self.ov_name = note_label("")
+        l.addWidget(self.ov_name)
+        f = QFormLayout()
+        self.ov_start = time_spin()
+        self.ov_end = time_spin()
+        self.ov_x = QSlider(Qt.Orientation.Horizontal)
+        self.ov_x.setRange(0, 100)
+        self.ov_y = QSlider(Qt.Orientation.Horizontal)
+        self.ov_y.setRange(0, 100)
+        self.ov_scale = QSlider(Qt.Orientation.Horizontal)
+        self.ov_scale.setRange(5, 100)
+        self.ov_vol = QSlider(Qt.Orientation.Horizontal)
+        self.ov_vol.setRange(0, 100)
+        self.ov_zoom = QSlider(Qt.Orientation.Horizontal)
+        self.ov_zoom.setRange(110, 400)
+        self.ov_zoom_label = QLabel()
+        zr = QWidget()
+        zl = QHBoxLayout(zr)
+        zl.setContentsMargins(0, 0, 0, 0)
+        zl.addWidget(self.ov_zoom, 1)
+        zl.addWidget(self.ov_zoom_label)
+        f.addRow("始まり", self.ov_start)
+        f.addRow("終わり", self.ov_end)
+        f.addRow("横の位置（左↔右）", self.ov_x)
+        f.addRow("縦の位置（上↔下）", self.ov_y)
+        f.addRow("大きさ", self.ov_scale)
+        f.addRow("音量", self.ov_vol)
+        f.addRow("拡大の倍率", zr)
+        self.ov_form = f
+        l.addLayout(f)
+        self.ov_note = note_label("")
+        l.addWidget(self.ov_note)
+        l.addWidget(big_button("▶ ここから再生", self.play_from_selected))
+        l.addWidget(big_button("🗑 消す", self.delete_selected))
+        l.addStretch()
+        for wdg in (self.ov_x, self.ov_y, self.ov_scale, self.ov_vol, self.ov_zoom):
+            wdg.valueChanged.connect(self.on_overlay_edit)
+        self.ov_start.valueChanged.connect(self.on_overlay_edit)
+        self.ov_end.valueChanged.connect(self.on_overlay_edit)
         return w
 
     # ================================================================
@@ -734,7 +824,7 @@ class MainWindow(QMainWindow):
         self.engine.proj = p
         self.timeline.set_project(p)
         n = {"clip": len(p.clips), "voice": len(p.voices), "telop": len(p.telops),
-             "bgm": 1 if p.bgm.path else 0, "chara": 1 if p.chara.path else 0}.get(kind, 0)
+             "bgm": 1 if p.bgm.path else 0, "chara": len(p.casts), "overlay": len(p.overlays)}.get(kind, 0)
         if 0 <= idx < n:
             self.select(kind, idx)
         else:
@@ -781,7 +871,8 @@ class MainWindow(QMainWindow):
     def select(self, kind, idx):
         self.sel = (kind, idx)
         self.timeline.set_selection(kind, idx)
-        self.panel.setCurrentIndex({"clip": 1, "voice": 2, "telop": 3, "bgm": 4, "chara": 5}.get(kind, 0))
+        self.panel.setCurrentIndex({"clip": 1, "voice": 2, "telop": 3, "bgm": 4, "chara": 5,
+                                    "overlay": 6}.get(kind, 0))
         self.fill_panel()
 
     def on_timeline_select(self, kind, idx):
@@ -793,13 +884,12 @@ class MainWindow(QMainWindow):
 
     def cur(self):
         kind, idx = self.sel
-        lst = {"clip": self.proj.clips, "voice": self.proj.voices, "telop": self.proj.telops}.get(kind)
+        lst = {"clip": self.proj.clips, "voice": self.proj.voices, "telop": self.proj.telops,
+               "chara": self.proj.casts, "overlay": self.proj.overlays}.get(kind)
         if lst is not None and 0 <= idx < len(lst):
             return lst[idx]
         if kind == "bgm" and self.proj.bgm.path:
             return self.proj.bgm
-        if kind == "chara" and self.proj.chara.path:
-            return self.proj.chara
         return None
 
     def fill_panel(self):
@@ -841,6 +931,14 @@ class MainWindow(QMainWindow):
                 self.voice_vol_label.setText(f"{self.voice_vol.value()}%")
                 linked = any(t.voice_uid == v.uid for t in self.proj.telops)
                 self.voice_mk_telop.setVisible(not linked)
+                self.voice_cast.clear()
+                for c in self.proj.casts:
+                    self.voice_cast.addItem(c.name, c.name)
+                if not self.proj.casts:
+                    self.voice_cast.addItem("（キャラがまだいません）", "")
+                cc = self.proj.cast_of_voice(v)
+                self.voice_cast.setCurrentIndex(max(0, self.voice_cast.findData(cc.name if cc else "")))
+                self.voice_cast.setEnabled(bool(self.proj.casts))
             elif kind == "telop":
                 t = obj
                 if self.tp_text.toPlainText() != t.text:
@@ -858,7 +956,11 @@ class MainWindow(QMainWindow):
                 self.tp_box.setChecked(t.box)
             elif kind == "chara":
                 ch = obj
-                self.ch_close.setText(os.path.basename(ch.path))
+                self.cs_name.setText(ch.name)
+                self.cs_voice.setText(ch.style_label or "（台本の画面で選べます）")
+                self._color_btn(self.cs_color, ch.color)
+                self._color_btn(self.cs_outline, ch.outline)
+                self.ch_close.setText(os.path.basename(ch.path) if ch.path else "（なし）")
                 self.ch_open.setText(os.path.basename(ch.path_open) if ch.path_open else "（なし）")
                 self.ch_pos.setCurrentIndex({"right": 0, "left": 1, "center": 2}.get(ch.position, 0))
                 self.ch_size.setValue(int(round(ch.size * 100)))
@@ -866,6 +968,29 @@ class MainWindow(QMainWindow):
                 self.ch_flip.setChecked(ch.flip)
                 self.ch_sens.setValue(ch.sens)
                 self.ch_sens_label.setText(str(ch.sens))
+            elif kind == "overlay":
+                o = obj
+                self.ov_title.setText({"image": "🖼 重ねる画像", "sound": "🔊 効果音", "zoom": "🔍 ズーム"}[o.kind])
+                self.ov_name.setText(os.path.basename(o.path) if o.path else "")
+                show = {"image": (self.ov_x, self.ov_y, self.ov_scale), "sound": (self.ov_vol,),
+                        "zoom": (self.ov_x, self.ov_y, self.ov_zoom)}[o.kind]
+                for wdg in (self.ov_x, self.ov_y, self.ov_scale, self.ov_vol):
+                    self.ov_form.setRowVisible(wdg, wdg in show)
+                self.ov_form.setRowVisible(self.ov_zoom.parentWidget(), o.kind == "zoom")
+                self.ov_end.setEnabled(o.kind != "sound")
+                self.ov_start.setValue(o.start)
+                self.ov_end.setValue(o.end)
+                self.ov_x.setValue(int(o.x * 100))
+                self.ov_y.setValue(int(o.y * 100))
+                self.ov_scale.setValue(int(o.scale * 100))
+                self.ov_vol.setValue(int(min(1.0, o.volume) * 100))
+                self.ov_zoom.setValue(int(o.zoom * 100))
+                self.ov_zoom_label.setText(f"×{o.zoom:.1f}")
+                self.ov_note.setText({
+                    "image": "矢印・説明の画像・ロゴなどを、好きな時間だけ重ねられます。背景が透明な PNG がおすすめです。",
+                    "sound": "効果音は「✨ 重ね ▾」→「効果音を入れる」で、入っている音か自分のファイルから選べます。",
+                    "zoom": "画面録画の一部を大きく見せます。位置のスライダーで、大きくしたい場所に合わせてください。"
+                            "始めと終わりはなめらかに動きます。"}[o.kind])
             elif kind == "bgm":
                 b = obj
                 self.bgm_name.setText(os.path.basename(b.path))
@@ -933,7 +1058,7 @@ class MainWindow(QMainWindow):
         if row == "chara":            # 立ち絵の行に画像を落とした
             imgs = [f for f in files if ext(f) in IMAGE_EXT]
             if imgs:
-                self.choose_chara(imgs[0], imgs[1] if len(imgs) > 1 else None)
+                self.add_cast(imgs[0], imgs[1] if len(imgs) > 1 else None)
                 files = [f for f in files if f not in imgs]
         clips = [f for f in files if ext(f) in VIDEO_EXT | IMAGE_EXT]
         voices = [f for f in files if ext(f) in VOICE_EXT]
@@ -1024,11 +1149,15 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def _telop_style(self):
-        tmpl = self.proj.telops[-1] if self.proj.telops else Telop(box=True)
+        tmpl = self.proj.telops[-1] if self.proj.telops else Telop(box=False, size=60)
         return dict(position=tmpl.position, size=tmpl.size, color=tmpl.color, outline=tmpl.outline, box=tmpl.box)
 
     def _telop_for_voice(self, v):
-        t = Telop(text=v.text or "セリフ", start=v.start, end=v.end, voice_uid=v.uid, **self._telop_style())
+        st = self._telop_style()
+        c = self.proj.cast_of_voice(v)
+        if c is not None:
+            st.update(color=c.color, outline=c.outline)
+        t = Telop(text=v.text or "セリフ", start=v.start, end=v.end, voice_uid=v.uid, **st)
         self.proj.telops.append(t)
         return t
 
@@ -1068,26 +1197,101 @@ class MainWindow(QMainWindow):
     # ================================================================
     # 立ち絵
     # ================================================================
-    def choose_chara(self, path=None, path_open=None):
-        if not path:
-            path, _ = QFileDialog.getOpenFileName(self, "立ち絵：口を閉じた絵を選ぶ", self._last_dir("chara"), IMAGE_FILTER)
-            if not path:
+    def add_cast(self, path=None, path_open=None, name=None):
+        """キャラ（話す人）を追加。立ち絵の絵も選ぶ"""
+        if path is None:
+            if name is None:
+                default = "ずんだもん" if not self.proj.casts else ("めたん" if len(self.proj.casts) == 1 else
+                                                                     f"キャラ{len(self.proj.casts) + 1}")
+                name, ok = QInputDialog.getText(self, "キャラを追加", "名前（台本の「名前：」と同じにします）", text=default)
+                if not ok or not name.strip():
+                    return
+                name = name.strip()
+            path, _ = QFileDialog.getOpenFileName(self, f"{name} の立ち絵：口を閉じた絵（なければキャンセル）",
+                                                  self._last_dir("chara"), IMAGE_FILTER)
+            if path:
+                self._remember_dir("chara", path)
+                r = QMessageBox.question(self, APP_NAME, "口を開けた絵もありますか？\n（あると声に合わせて口パクします）",
+                                         QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+                if r == QMessageBox.StandardButton.Yes:
+                    path_open, _ = QFileDialog.getOpenFileName(self, "口を開けた絵を選ぶ", os.path.dirname(path),
+                                                               IMAGE_FILTER)
+        if path:
+            res = self.make_transparent(path, path_open, ask=True)
+            if res is None:
                 return
-            self._remember_dir("chara", path)
-            r = QMessageBox.question(self, APP_NAME, "口を開けた絵もありますか？\n（あると声に合わせて口パクします）",
-                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
-            if r == QMessageBox.StandardButton.Yes:
-                path_open, _ = QFileDialog.getOpenFileName(self, "立ち絵：口を開けた絵を選ぶ",
-                                                           os.path.dirname(path), IMAGE_FILTER)
-        res = self.make_transparent(path, path_open, ask=True)
-        if res is None:
-            return
-        path, path_open = res
+            path, path_open = res
         self.push_undo()
-        old = self.proj.chara
-        self.proj.chara = Chara(path=path, path_open=path_open or "", position=old.position,
-                                size=old.size, flip=old.flip, sens=old.sens)
-        self.select("chara", 0)
+        c = self._new_cast(name or f"キャラ{len(self.proj.casts) + 1}")
+        c.path, c.path_open = path or "", path_open or ""
+        self.select("chara", self.proj.casts.index(c))
+        self.after_change()
+
+    def _new_cast(self, name, style_id=-1, style_label=""):
+        n = len(self.proj.casts)
+        col, out = CAST_COLORS[n % len(CAST_COLORS)]
+        c = Cast(name=name, style_id=style_id, style_label=style_label, color=col, outline=out,
+                 position=CAST_POSITIONS[n % 2])
+        self.proj.casts.append(c)
+        return c
+
+    def on_cast_name(self):
+        c = self.cur()
+        if not isinstance(c, Cast) or self._loading:
+            return
+        new = self.cs_name.text().strip()
+        if not new or new == c.name:
+            return
+        if self.proj.cast_by_name(new):
+            QMessageBox.information(self, APP_NAME, "同じ名前のキャラがもういます。")
+            self.cs_name.setText(c.name)
+            return
+        self.push_undo()
+        for v in self.proj.voices:
+            if v.cast == c.name:
+                v.cast = new
+        c.name = new
+        self.after_change()
+
+    def pick_cast_color(self, which):
+        c = self.cur()
+        if not isinstance(c, Cast):
+            return
+        col = QColorDialog.getColor(QColor(getattr(c, which)), self, "テロップの色")
+        if col.isValid():
+            self.push_undo()
+            setattr(c, which, col.name())
+            self._recolor_cast(c)
+            self.after_change()
+
+    def _recolor_cast(self, c):
+        for t in self.proj.telops:
+            v = self.proj.voice_by_uid(t.voice_uid) if t.voice_uid else None
+            if v is not None and self.proj.cast_of_voice(v) is c:
+                t.color, t.outline = c.color, c.outline
+
+    def apply_cast_colors(self):
+        c = self.cur()
+        if isinstance(c, Cast):
+            self.push_undo()
+            self._recolor_cast(c)
+            self.after_change()
+
+    def on_voice_cast(self):
+        if self._loading:
+            return
+        v = self.cur()
+        if not isinstance(v, Voice) or not self.proj.casts:
+            return
+        name = self.voice_cast.currentData()
+        if name is None or name == v.cast:
+            return
+        self.push_undo()
+        v.cast = name
+        c = self.proj.cast_of_voice(v)
+        for t in self.proj.telops:
+            if t.voice_uid == v.uid and c is not None:
+                t.color, t.outline = c.color, c.outline
         self.after_change()
 
     def make_transparent(self, path, path_open=None, ask=True):
@@ -1128,8 +1332,8 @@ class MainWindow(QMainWindow):
         return outs[0], path_open
 
     def chara_transparent(self):
-        ch = self.proj.chara
-        if not ch.path:
+        ch = self.cur()
+        if not isinstance(ch, Cast) or not ch.path:
             return
         res = self.make_transparent(ch.path, ch.path_open, ask=False)
         if res is None or res == (ch.path, ch.path_open):
@@ -1151,19 +1355,18 @@ class MainWindow(QMainWindow):
             self.set_chara_attr(attr, path)
 
     def set_chara_attr(self, attr, value):
-        if not self.proj.chara.path and attr != "path":
+        c = self.cur()
+        if not isinstance(c, Cast):
             return
         self.push_undo()
-        setattr(self.proj.chara, attr, value)
-        if attr == "path":
-            self.select("chara", 0)
+        setattr(c, attr, value)
         self.after_change()
 
     def on_chara_edit(self):
-        if self._loading or not self.proj.chara.path:
+        ch = self.cur()
+        if self._loading or not isinstance(ch, Cast):
             return
-        self.push_undo(("chara",))
-        ch = self.proj.chara
+        self.push_undo(("chara", ch.uid))
         ch.position = ["right", "left", "center"][self.ch_pos.currentIndex()]
         ch.size = self.ch_size.value() / 100
         ch.flip = self.ch_flip.isChecked()
@@ -1171,12 +1374,218 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def play_first_voice(self):
-        if self.proj.voices:
-            v = min(self.proj.voices, key=lambda x: x.start)
+        c = self.cur()
+        vs = [v for v in self.proj.voices if not isinstance(c, Cast) or self.proj.cast_of_voice(v) is c]
+        if vs:
+            v = min(vs, key=lambda x: x.start)
             self.engine.seek(v.start)
             self.engine.play()
         else:
-            self.flash_hint("まだ声が入っていません。「＋ 声」で入れると口パクを確認できます")
+            self.flash_hint("このキャラの声がまだありません。「📜 台本から声」で作ると口パクを確認できます")
+
+    # ================================================================
+    # 台本から声（VOICEVOX）
+    # ================================================================
+    def voice_dir(self):
+        if self.path:
+            base = os.path.splitext(self.path)[0] + "_声"
+        else:
+            vids = os.path.expanduser("~/ビデオ")
+            root = vids if os.path.isdir(vids) else os.path.expanduser("~")
+            base = os.path.join(root, "きりはり窓_声", time.strftime("%Y%m%d"))
+        return base
+
+    def open_script(self):
+        from .voicevox import ScriptDialog
+        self.engine.pause()
+        dlg = ScriptDialog(self)
+        if dlg.exec() != QDialog.DialogCode.Accepted or not dlg.result:
+            return
+        self.apply_script(dlg.result)
+
+    def apply_script(self, r):
+        P = self.proj
+        self.push_undo()
+        P.script = r["script"]
+        # キャストをそろえる（声の種類も覚える）
+        for name, (sid, label) in r["styles"].items():
+            c = P.cast_by_name(name)
+            if c is None:
+                c = self._new_cast(name, sid, label)
+            else:
+                c.style_id, c.style_label = sid, label
+        paths = {i: (path, L) for i, path, L in r["done"]}
+        if r["at_playhead"]:
+            t = self.engine.t
+        else:
+            t = max([v.end for v in P.voices], default=-r["gap"]) + r["gap"]
+            t = max(0.0, t)
+        first = True
+        count = 0
+        pending = []
+        for i, it in enumerate(r["items"]):
+            if it[0] == "chapter":
+                if r["chapters"]:
+                    pending.append(it[1])     # 次のセリフの始まりに置く
+                continue
+            if i not in paths:
+                continue
+            path, L = paths[i]
+            if L <= 0:
+                continue
+            if it[3] and not first:     # 空いた行の間（ま）
+                t += r["blank"] * it[3]
+            v = Voice(path, start=round(t, 2), length=L, text=it[2], cast=it[1])
+            for title in pending:
+                ct = 0.0 if first and t < 0.5 else v.start
+                P.chapters = [c for c in P.chapters if abs(c.t - ct) > 0.05]
+                P.chapters.append(Chapter(t=ct, title=title))
+            pending = []
+            P.voices.append(v)
+            if r["telop"]:
+                self._telop_for_voice(v)
+            t = v.end + r["gap"]
+            first = False
+            count += 1
+        P.chapters.sort(key=lambda c: c.t)
+        P.telops.sort(key=lambda x: x.start)
+        self.select("voice", len(P.voices) - 1) if P.voices else self.select("", -1)
+        self.after_change()
+        msg = f"{count} 個の声を作って並べました。"
+        if r.get("error"):
+            msg += f"\n（途中で止まりました：{r['error']}）"
+        if any(not c.path for c in P.casts):
+            msg += "\n\n立ち絵がまだのキャラは、下の「🧍 キャラ」の行をクリックして絵を選べます。"
+        QMessageBox.information(self, APP_NAME, msg)
+
+    # ================================================================
+    # 重ね（効果音・画像・ズーム）
+    # ================================================================
+    def _se_dir(self):
+        d = os.path.join(AUTOSAVE_DIR, "se")
+        os.makedirs(d, exist_ok=True)
+        return d
+
+    def builtin_sounds(self):
+        """入っている効果音（初めて使うときに作る）"""
+        defs = {
+            "ピコン": "0.5*sin(2*PI*(1320+660*lt(t\\,0.07))*t)*exp(-12*t)",
+            "ドン": "0.9*sin(2*PI*(90-50*t)*t)*exp(-6*t)",
+            "キラーン": "0.35*(sin(2*PI*2093*t)+sin(2*PI*2637*t)+sin(2*PI*3136*t))*exp(-3*t)*(1+0.3*sin(2*PI*14*t))",
+            "ブッブー": "0.4*sgn(sin(2*PI*150*t))*lt(mod(t\\,0.45)\\,0.3)",
+            "シュッ": "0.5*(random(0)*2-1)*exp(-18*abs(t-0.12))",
+            "ポン": "0.6*sin(2*PI*(520+300*exp(-30*t))*t)*exp(-14*t)",
+        }
+        lens = {"ピコン": 0.4, "ドン": 0.9, "キラーン": 1.2, "ブッブー": 0.9, "シュッ": 0.35, "ポン": 0.4}
+        d = self._se_dir()
+        out = {}
+        for name, expr in defs.items():
+            path = os.path.join(d, f"{name}.wav")
+            if not os.path.exists(path):
+                subprocess.run(["ffmpeg", "-v", "error", "-y", "-nostdin", "-f", "lavfi",
+                                "-i", f"aevalsrc={expr}:s=44100:d={lens[name]}", "-af", "afade=t=out:st="
+                                f"{lens[name] - 0.05:.2f}:d=0.05", path], capture_output=True)
+            if os.path.exists(path):
+                out[name] = path
+        return out
+
+    def add_sound(self):
+        sounds = self.builtin_sounds()
+        menu = QMenu(self)
+        for name, path in sounds.items():
+            menu.addAction(f"🔊 {name}", lambda p=path: self._add_sound_file(p))
+        menu.addSeparator()
+        menu.addAction("📁 自分のファイルから選ぶ…", self._add_sound_pick)
+        menu.exec(self.ov_btn.mapToGlobal(self.ov_btn.rect().bottomLeft()))
+
+    def _add_sound_pick(self):
+        path, _ = QFileDialog.getOpenFileName(self, "効果音を選ぶ", self._last_dir("se"), AUDIO_FILTER)
+        if path:
+            self._remember_dir("se", path)
+            self._add_sound_file(path)
+
+    def _add_sound_file(self, path):
+        L = probe(path)["duration"]
+        if L <= 0:
+            QMessageBox.warning(self, APP_NAME, "音を読み込めませんでした。")
+            return
+        t = round(self.engine.t, 2)
+        self._add_overlay(Overlay(kind="sound", path=path, start=t, end=t + L, volume=0.8))
+
+    def add_overlay_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "重ねる画像を選ぶ", self._last_dir("ov"), IMAGE_FILTER)
+        if not path:
+            return
+        self._remember_dir("ov", path)
+        t = round(self.engine.t, 2)
+        self._add_overlay(Overlay(kind="image", path=path, start=t, end=t + 3, x=0.5, y=0.4, scale=0.35))
+
+    def add_zoom(self):
+        t = round(self.engine.t, 2)
+        self._add_overlay(Overlay(kind="zoom", start=t, end=t + 3, x=0.5, y=0.5, zoom=1.6))
+        self.flash_hint("ズームを入れました。右側の「横の位置」「縦の位置」で、大きくしたい場所に合わせてください")
+
+    def _add_overlay(self, o):
+        self.push_undo()
+        self.proj.overlays.append(o)
+        self.proj.overlays.sort(key=lambda x: x.start)
+        self.select("overlay", self.proj.overlays.index(o))
+        self.after_change()
+        self.engine.seek(o.start + 0.01)
+
+    def on_overlay_edit(self):
+        if self._loading:
+            return
+        o = self.cur()
+        if not isinstance(o, Overlay):
+            return
+        self.push_undo(("overlay", o.uid))
+        L = o.end - o.start
+        o.start = self.ov_start.value()
+        o.end = o.start + L if o.kind == "sound" else max(self.ov_end.value(), o.start + 0.1)
+        o.x, o.y = self.ov_x.value() / 100, self.ov_y.value() / 100
+        o.scale = self.ov_scale.value() / 100
+        o.volume = self.ov_vol.value() / 100
+        o.zoom = self.ov_zoom.value() / 100
+        self.ov_zoom_label.setText(f"×{o.zoom:.1f}")
+        self.proj.overlays.sort(key=lambda x: x.start)
+        self.sel = ("overlay", self.proj.overlays.index(o))
+        self.timeline.set_selection(*self.sel)
+        if not (o.start <= self.engine.t < o.end) and not self.engine.playing:
+            self.engine.t = o.start + 0.01
+        self.after_change()
+
+    # ================================================================
+    # チャプターと投稿の準備
+    # ================================================================
+    def add_chapter(self):
+        t = round(self.engine.t, 2)
+        title, ok = QInputDialog.getText(self, "チャプター", f"{fmt_time(t)[:-3]} からの見出し", text="")
+        if not ok or not title.strip():
+            return
+        self.push_undo()
+        self.proj.chapters = [c for c in self.proj.chapters if abs(c.t - t) > 0.05]
+        self.proj.chapters.append(Chapter(t=t, title=title.strip()))
+        self.proj.chapters.sort(key=lambda c: c.t)
+        self.after_change()
+
+    def rename_chapter(self, i):
+        c = self.proj.chapters[i]
+        title, ok = QInputDialog.getText(self, "チャプター", "見出し", text=c.title)
+        if ok and title.strip():
+            self.push_undo()
+            c.title = title.strip()
+            self.after_change()
+
+    def delete_chapter(self, i):
+        self.push_undo()
+        del self.proj.chapters[i]
+        self.after_change()
+
+    def open_post(self):
+        from .post import PostDialog
+        self.engine.pause()
+        PostDialog(self).exec()
 
     # ================================================================
     # 無音・止まった所の自動カット
@@ -1374,7 +1783,10 @@ class MainWindow(QMainWindow):
             P.bgm.path = ""
             self.select("", -1)
         elif kind == "chara":
-            P.chara = Chara()
+            del P.casts[idx]
+            self.select("", -1)
+        elif kind == "overlay":
+            del P.overlays[idx]
             self.select("", -1)
         self.after_change()
 
@@ -1446,16 +1858,29 @@ class MainWindow(QMainWindow):
         elif kind == "chara":
             menu.addAction("🖼 口を閉じた絵を変える", lambda: self.pick_chara_image("path"))
             menu.addAction("🖼 口を開けた絵を変える", lambda: self.pick_chara_image("path_open"))
+            menu.addAction("＋ キャラを追加", self.add_cast)
             menu.addSeparator()
-            menu.addAction("🗑 立ち絵を外す", self.delete_selected)
+            menu.addAction("🗑 このキャラを外す", self.delete_selected)
+        elif kind == "overlay":
+            menu.addAction("▶ ここから再生", self.play_from_selected)
+            menu.addSeparator()
+            menu.addAction("🗑 消す", self.delete_selected)
+        elif kind == "chapter":
+            menu.addAction("✏ 見出しを変える", lambda: self.rename_chapter(idx))
+            menu.addAction("🗑 チャプターを消す", lambda: self.delete_chapter(idx))
         elif kind == "bgm":
             menu.addAction("♪ 別の曲にする", self.choose_bgm)
             menu.addAction("🗑 BGM を外す", self.delete_selected)
         else:
+            self.engine.seek(t)
             menu.addAction("💬 ここにテロップ", lambda: self.add_telop(t))
             menu.addAction("＋ 動画・画像を追加", self.add_clips)
             menu.addAction("＋ 声を追加", self.add_voices)
-            menu.addAction("🧍 立ち絵を入れる", self.choose_chara)
+            menu.addAction("🔊 ここに効果音", self.add_sound)
+            menu.addAction("🖼 ここに画像を重ねる", self.add_overlay_image)
+            menu.addAction("🔍 ここにズーム", self.add_zoom)
+            menu.addAction("🔖 ここにチャプター", self.add_chapter)
+            menu.addAction("🧍 キャラを追加", self.add_cast)
             menu.addAction("♪ BGM を選ぶ", self.choose_bgm)
 
     # ================================================================

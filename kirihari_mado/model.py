@@ -35,6 +35,7 @@ class Voice:
     length: float = 1.0
     text: str = ""
     volume: float = 1.0
+    cast: str = ""               # 話す人（キャストの名前）。空なら 1 人目
     uid: str = field(default_factory=new_uid)
 
     @property
@@ -100,6 +101,50 @@ class Thumb:
     chara_path: str = ""         # 空なら動画と同じ立ち絵
 
 
+CAST_COLORS = [("#ffffff", "#2e8b3a"), ("#ffffff", "#d0408a"), ("#ffffff", "#2f6fd6"),
+               ("#ffffff", "#e07b00"), ("#ffffff", "#7b3fbf")]
+CAST_POSITIONS = ["right", "left", "center"]
+
+
+@dataclass
+class Cast:
+    """話す人（キャラ）：声・立ち絵・テロップの色"""
+    name: str = "ずんだもん"
+    style_id: int = -1           # VOICEVOX の話者スタイル ID（-1 = 未設定）
+    style_label: str = ""        # 例「ずんだもん（ノーマル）」
+    color: str = "#ffffff"       # テロップの文字色
+    outline: str = "#2e8b3a"     # テロップのふち色
+    path: str = ""               # 立ち絵：口を閉じた絵
+    path_open: str = ""          # 立ち絵：口を開けた絵
+    position: str = "right"
+    size: float = 0.6
+    flip: bool = False
+    sens: int = 5
+    uid: str = field(default_factory=new_uid)
+
+
+@dataclass
+class Overlay:
+    """重ねるもの：画像・効果音・ズーム"""
+    kind: str = "image"          # "image" / "sound" / "zoom"
+    path: str = ""
+    start: float = 0.0
+    end: float = 2.0
+    x: float = 0.5               # 中心の位置（画面の幅・高さに対する割合）
+    y: float = 0.4
+    scale: float = 0.35          # 画像の幅（画面の幅に対する割合）
+    volume: float = 1.0          # 効果音の音量
+    zoom: float = 1.6            # ズームの倍率
+    uid: str = field(default_factory=new_uid)
+
+
+@dataclass
+class Chapter:
+    t: float = 0.0
+    title: str = "はじめに"
+    uid: str = field(default_factory=new_uid)
+
+
 RESOLUTIONS = {
     "横長 1920×1080（通常の動画）": (1920, 1080),
     "横長 1280×720（軽め）": (1280, 720),
@@ -113,11 +158,14 @@ class Project:
     voices: list[Voice] = field(default_factory=list)
     telops: list[Telop] = field(default_factory=list)
     bgm: Bgm = field(default_factory=Bgm)
-    chara: Chara = field(default_factory=Chara)
+    casts: list[Cast] = field(default_factory=list)
+    overlays: list[Overlay] = field(default_factory=list)
+    chapters: list[Chapter] = field(default_factory=list)
     thumb: Thumb = field(default_factory=Thumb)
     width: int = 1920
     height: int = 1080
     fps: int = 30
+    script: str = ""             # 台本（声を作ったときの文章）
 
     # ---- 長さの計算 ----
     def clip_offset(self, index: int) -> float:
@@ -133,7 +181,30 @@ class Project:
             t = max(t, v.end)
         for tp in self.telops:
             t = max(t, tp.end)
+        for o in self.overlays:
+            t = max(t, o.end)
         return t
+
+    # ---- キャスト ----
+    def cast_by_name(self, name):
+        for c in self.casts:
+            if c.name == name:
+                return c
+        return None
+
+    def cast_of_voice(self, v):
+        """その声を話すキャスト（名前が無ければ 1 人目）"""
+        c = self.cast_by_name(v.cast) if v.cast else None
+        if c is None and self.casts:
+            c = self.casts[0]
+        return c
+
+    @property
+    def main_chara_path(self):
+        for c in self.casts:
+            if c.path:
+                return c.path
+        return ""
 
     def voice_by_uid(self, uid: str):
         for v in self.voices:
@@ -163,7 +234,10 @@ class Project:
             "voices": [asdict(v) for v in self.voices],
             "telops": [asdict(t) for t in self.telops],
             "bgm": asdict(self.bgm),
-            "chara": asdict(self.chara),
+            "casts": [asdict(c) for c in self.casts],
+            "overlays": [asdict(o) for o in self.overlays],
+            "chapters": [asdict(c) for c in self.chapters],
+            "script": self.script,
             "thumb": asdict(self.thumb),
         }
 
@@ -177,7 +251,14 @@ class Project:
         p.voices = [Voice(**v) for v in d.get("voices", [])]
         p.telops = [Telop(**t) for t in d.get("telops", [])]
         p.bgm = Bgm(**d.get("bgm", {}))
-        p.chara = Chara(**d.get("chara", {}))
+        p.casts = [Cast(**c) for c in d.get("casts", [])]
+        if not p.casts and d.get("chara", {}).get("path"):   # v0.4 までの立ち絵を引き継ぐ
+            ch = Chara(**d["chara"])
+            p.casts = [Cast(name="キャラ1", path=ch.path, path_open=ch.path_open, position=ch.position,
+                            size=ch.size, flip=ch.flip, sens=ch.sens)]
+        p.overlays = [Overlay(**o) for o in d.get("overlays", [])]
+        p.chapters = [Chapter(**c) for c in d.get("chapters", [])]
+        p.script = d.get("script", "")
         p.thumb = Thumb(**d.get("thumb", {}))
         return p
 
