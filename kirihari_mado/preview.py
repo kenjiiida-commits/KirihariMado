@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QObject, QElapsedTimer, QRectF, QSizeF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPixmap
+from PySide6.QtGui import QBrush, QColor, QFont, QPixmap, QTransform
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QGraphicsVideoItem
 from PySide6.QtWidgets import QGraphicsPixmapItem, QGraphicsScene, QGraphicsTextItem, QGraphicsView
 
+from .analysis import ENV_RATE, lip_frames
 from .render import telop_image
 
 
@@ -93,6 +94,10 @@ class PreviewView(QGraphicsView):
         self.image = QGraphicsPixmapItem()
         self.image.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
         self.scene_.addItem(self.image)
+        self.chara = QGraphicsPixmapItem()
+        self.chara.setZValue(5)
+        self.chara.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self.scene_.addItem(self.chara)
         self.telops: list[QGraphicsPixmapItem] = []
         self.hint = QGraphicsTextItem()
         self.hint.setDefaultTextColor(QColor("#9aa0a8"))
@@ -155,9 +160,11 @@ class Engine(QObject):
     tick = Signal(float)
     playing_changed = Signal(bool)
 
-    def __init__(self, view: PreviewView, parent=None):
+    def __init__(self, view: PreviewView, parent=None, cache=None):
         super().__init__(parent)
         self.view = view
+        self.cache = cache
+        self._chara_cache = {}
         self.proj = None
         self.t = 0.0
         self.playing = False
@@ -184,6 +191,7 @@ class Engine(QObject):
 
     def set_resolution(self, W, H):
         self.view.set_resolution(W, H)
+        self._chara_cache.clear()
         self._telop_cache.clear()
         self._img_cache.clear()
         self.refresh()
@@ -269,12 +277,38 @@ class Engine(QObject):
             self._telop_cache[key] = v
         return v
 
+    def _chara_pm(self, path, size, flip):
+        key = (path, size, flip, self.view.H)
+        pm = self._chara_cache.get(key)
+        if pm is None:
+            pm = QPixmap(path)
+            if not pm.isNull():
+                pm = pm.scaledToHeight(max(2, int(self.view.H * size)), Qt.TransformationMode.SmoothTransformation)
+                if flip:
+                    pm = pm.transformed(QTransform().scale(-1, 1))
+            if len(self._chara_cache) > 20:
+                self._chara_cache.clear()
+            self._chara_cache[key] = pm
+        return pm
+
+    def speaking(self, t):
+        """t の時点で口を開けるか"""
+        voice = next((v for v in self.proj.voices if v.start <= t < v.end), None)
+        if voice is None:
+            return False
+        env = self.cache.envelope(voice.path) if self.cache else None
+        if env:
+            fr = lip_frames(env, self.proj.chara.sens)
+            i = int((t - voice.start) * ENV_RATE)
+            return 0 <= i < len(fr) and fr[i]
+        return int(t * 8) % 2 == 0      # 波形の準備中はとりあえずパクパク
+
     def refresh(self):
         P = self.proj
         if P is None:
             return
         t, play = self.t, self.playing
-        empty = not (P.clips or P.voices or P.telops or P.bgm.path)
+        empty = not (P.clips or P.voices or P.telops or P.bgm.path or P.chara.path)
         self.view.hint.setVisible(empty)
 
         # 映像
@@ -298,6 +332,27 @@ class Engine(QObject):
                 self.view.video.show()
                 self.vslot.set_volume(c.volume if c.has_audio else 0.0)
                 self.vslot.sync(c.path, c.in_s + max(0.0, local), play and not beyond)
+
+        # 立ち絵
+        ch = P.chara
+        pm = self._chara_pm(ch.path, ch.size, ch.flip) if ch.path else None
+        if pm is None or pm.isNull():
+            self.view.chara.hide()
+        else:
+            talk = self.speaking(t)
+            dy = 0
+            if talk and ch.path_open:
+                po = self._chara_pm(ch.path_open, ch.size, ch.flip)
+                if not po.isNull():
+                    pm = po
+            elif talk:
+                dy = -max(2, int(self.view.H * 0.015))
+            W, H = self.view.W, self.view.H
+            mx = int(W * 0.02)
+            x = {"left": mx, "center": (W - pm.width()) // 2}.get(ch.position, W - pm.width() - mx)
+            self.view.chara.setPixmap(pm)
+            self.view.chara.setPos(x, H - pm.height() + dy)
+            self.view.chara.show()
 
         # テロップ
         self.view.show_telops([self._telop(tp) for tp in P.telops

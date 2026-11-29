@@ -23,15 +23,18 @@ Section: video
 Priority: optional
 Architecture: all
 Installed-Size: $SIZE
-Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtmultimedia, python3-pyside6.qtmultimediawidgets, ffmpeg, fonts-noto-cjk
+Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtmultimedia, python3-pyside6.qtmultimediawidgets, python3-numpy, ffmpeg, fonts-noto-cjk
 Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
 Homepage: https://github.com/kenjiiida-commits/KirihariMado
 Description: Simple video editor for YouTube creators
  Kirihari-mado is an easy video editor for Ubuntu, designed for
  people moving from Windows. Cut and join clips, add captions,
  place VOICEVOX voice files (captions are created automatically
- from the lines), add background music with auto ducking, and
- export MP4 in 1080p, 720p or vertical (Shorts) size.
+ from the lines), show a talking character with lip sync, cut
+ silent or frozen parts automatically, add background music with
+ auto ducking, and export MP4 in 1080p, 720p or vertical (Shorts)
+ size. Thumbnails and waveforms on the timeline, undo, and autosave
+ with recovery are included.
 CTRL
 cat > "$B/DEBIAN/postinst" <<'POST'
 #!/bin/sh

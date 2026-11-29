@@ -4,16 +4,16 @@ from __future__ import annotations
 import os
 
 from PySide6.QtCore import Qt, Signal, QRectF, QPointF
-from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPolygonF
+from PySide6.QtGui import QColor, QPainter, QPen, QFont, QPolygonF, QPainterPath, QImage
 from PySide6.QtWidgets import QWidget, QMenu
 
 from .media import fmt_time
 
-ROWS = [("clip", "🎬 映像"), ("voice", "🗣 声"), ("telop", "💬 テロップ"), ("bgm", "♪ BGM")]
-COLORS = {"clip": "#3d7bd9", "image": "#2f9bb0", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7"}
+ROWS = [("clip", "🎬 映像"), ("voice", "🗣 声"), ("telop", "💬 テロップ"), ("chara", "🧍 立ち絵"), ("bgm", "♪ BGM")]
+COLORS = {"clip": "#3d7bd9", "image": "#2f9bb0", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7", "chara": "#c25a8c"}
 HEAD_W = 96
 RULER_H = 26
-ROW_H = {"clip": 58, "voice": 36, "telop": 36, "bgm": 30}
+ROW_H = {"clip": 66, "voice": 38, "telop": 36, "chara": 28, "bgm": 28}
 EDGE = 7          # 端をつまめる幅(px)
 SNAP = 8          # 吸い付く距離(px)
 
@@ -34,6 +34,9 @@ class Timeline(QWidget):
         self.playhead = 0.0
         self.sel = ("", -1)
         self.drag = None
+        self.cache = None          # MediaCache（波形・サムネイル）
+        self._img_thumbs = {}
+        self._peaks = {}
         self.setMouseTracking(True)
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
@@ -120,10 +123,11 @@ class Timeline(QWidget):
                 out.append((kind, i, it.start, it.end,
                             QRectF(self.x_of(it.start), top + 3 + ln * h,
                                    max(4.0, (it.end - it.start) * self.pps - 2), h - (1 if n > 1 else 0))))
-        if p.bgm.path:
-            L = max(p.total_length(), 1.0)
-            top = self.row_top("bgm")
-            out.append(("bgm", 0, 0.0, L, QRectF(self.x_of(0), top + 3, L * self.pps - 2, ROW_H["bgm"] - 6)))
+        L = max(p.total_length(), 1.0)
+        for kind, on in (("chara", bool(p.chara.path)), ("bgm", bool(p.bgm.path))):
+            if on:
+                top = self.row_top(kind)
+                out.append((kind, 0, 0.0, L, QRectF(self.x_of(0), top + 3, L * self.pps - 2, ROW_H[kind] - 6)))
         return out
 
     def hit(self, pos):
@@ -203,6 +207,20 @@ class Timeline(QWidget):
             p.setPen(QPen(QColor("#ffffff"), 2) if is_sel else QPen(col.darker(160), 1))
             p.setBrush(col.lighter(120) if is_sel else col)
             p.drawRoundedRect(r, 5, 5)
+            if r.right() < e.rect().left() or r.left() > e.rect().right():
+                continue
+            if self.cache is not None:
+                if kind == "clip":
+                    self._paint_clip_media(p, idx, r, e.rect())
+                elif kind == "voice":
+                    v = self.proj.voices[idx]
+                    env = self.cache.envelope(v.path)
+                    if env:
+                        self._paint_wave(p, env, r.adjusted(2, 2, -2, -2), 0.0, e.rect(), QColor(255, 255, 255, 80))
+            if is_sel:
+                p.setPen(QPen(QColor("#ffffff"), 2))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(r, 5, 5)
             if kind in ("clip", "telop") and r.width() > EDGE * 3 \
                     and not (kind == "telop" and self.proj.telops[idx].voice_uid):
                 p.setPen(Qt.PenStyle.NoPen)
@@ -213,11 +231,15 @@ class Timeline(QWidget):
             p.save()
             p.setClipRect(r.adjusted(7, 0, -7, 0))
             if kind == "clip":
-                p.drawText(r.adjusted(8, 4, -8, 0), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft, label)
+                txt = ("🖼 " if self.proj.clips[idx].kind == "image" else "") + label + "  " + fmt_time(en - st)
                 p.setFont(small)
-                p.setPen(QColor(255, 255, 255, 190))
-                p.drawText(r.adjusted(8, 0, -8, -4), Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignLeft,
-                           ("🖼 " if self.proj.clips[idx].kind == "image" else "") + fmt_time(en - st))
+                tw = p.fontMetrics().horizontalAdvance(txt) + 10
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(0, 0, 0, 150))
+                p.drawRoundedRect(QRectF(r.left() + 4, r.top() + 3, min(tw, r.width() - 8), 17), 3, 3)
+                p.setPen(QColor("#ffffff"))
+                p.drawText(QRectF(r.left() + 9, r.top() + 3, r.width() - 14, 17),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, txt)
                 p.setFont(f)
             else:
                 p.drawText(r.adjusted(7, 0, -4, 0), Qt.AlignmentFlag.AlignVCenter, label)
@@ -263,7 +285,74 @@ class Timeline(QWidget):
         if kind == "telop":
             t = pr.telops[idx]
             return ("🔗" if t.voice_uid else "") + t.text.replace("\n", " "), COLORS["telop"]
+        if kind == "chara":
+            return os.path.basename(pr.chara.path) + ("（口パク）" if pr.chara.path_open else ""), COLORS["chara"]
         return os.path.basename(pr.bgm.path), COLORS["bgm"]
+
+    # ---- サムネイルと波形 ----
+    def _peak(self, env):
+        k = (id(env), len(env))
+        if k not in self._peaks:
+            self._peaks[k] = max(env) or 1.0
+        return self._peaks[k]
+
+    def _paint_wave(self, p, env, rect, src0, vis, color, mirror=True):
+        peak = self._peak(env)
+        p.setPen(QPen(color, 1.6))
+        mid = rect.center().y()
+        x0 = int(max(rect.left(), vis.left()))
+        x1 = int(min(rect.right(), vis.right()))
+        for x in range(x0, x1, 2):
+            i = int((src0 + (x - rect.left()) / self.pps) * 30)
+            if 0 <= i < len(env):
+                h = min(1.0, env[i] / peak) * rect.height()
+                if h >= 1:
+                    if mirror:
+                        p.drawLine(QPointF(x, mid - h / 2), QPointF(x, mid + h / 2))
+                    else:
+                        p.drawLine(QPointF(x, rect.bottom()), QPointF(x, rect.bottom() - h))
+
+    def _image_thumb(self, path, h):
+        key = (path, h)
+        if key not in self._img_thumbs:
+            img = QImage(path)
+            self._img_thumbs[key] = img.scaledToHeight(h, Qt.TransformationMode.SmoothTransformation) \
+                if not img.isNull() else img
+        return self._img_thumbs[key]
+
+    def _paint_clip_media(self, p, idx, r, vis):
+        c = self.proj.clips[idx]
+        p.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(r.adjusted(1, 1, -1, -1), 4, 4)
+        p.setClipPath(clip)
+        wave_h = 16 if c.kind == "video" and c.has_audio else 0
+        th_h = int(r.height() - wave_h)
+        imgs, step = [], 1.0
+        if c.kind == "image":
+            im = self._image_thumb(c.path, th_h)
+            if not im.isNull():
+                imgs = [im]
+        else:
+            th = self.cache.thumbs(c.path, c.src_duration)
+            if th:
+                step, imgs = th
+        if imgs:
+            tw = max(8.0, imgs[0].width() * th_h / max(1, imgs[0].height()))
+            x = r.left()
+            while x < r.right():
+                if x + tw >= vis.left() and x <= vis.right():
+                    k = 0 if c.kind == "image" else min(len(imgs) - 1, int((c.in_s + (x - r.left()) / self.pps) / step))
+                    p.drawImage(QRectF(x, r.top(), tw, th_h), imgs[k])
+                x += tw
+            p.fillRect(QRectF(r.left(), r.top(), r.width(), th_h), QColor(0, 0, 0, 40))
+        if wave_h:
+            wr = QRectF(r.left(), r.bottom() - wave_h, r.width(), wave_h)
+            p.fillRect(wr, QColor(10, 30, 60, 200))
+            env = self.cache.envelope(c.path)
+            if env:
+                self._paint_wave(p, env, wr.adjusted(0, 1, 0, -1), c.in_s, vis, QColor("#8fc1ff"), mirror=False)
+        p.restore()
 
     # ------------------------------------------------------------
     def mousePressEvent(self, e):
@@ -443,6 +532,9 @@ class Timeline(QWidget):
         elif kind in ("voice", "telop"):
             self.setCursor(Qt.CursorShape.OpenHandCursor)
             self.hint.emit("ドラッグで時間を動かせます ／ ダブルクリックで文字を直す ／ 右クリックでメニュー")
+        elif kind == "chara":
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            self.hint.emit("立ち絵はクリックすると右側で位置・大きさ・口パクの感度を変えられます")
         else:
             self.setCursor(Qt.CursorShape.ArrowCursor)
             self.hint.emit("BGM はクリックすると右側で音量などを変えられます")

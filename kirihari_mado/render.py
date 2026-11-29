@@ -7,6 +7,7 @@ from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter,
                            QPainterPath, QPen)
 
+from .analysis import open_intervals
 from .model import Project, Telop
 
 FONT_FAMILIES = ["Noto Sans CJK JP", "Noto Sans JP", "IPAexGothic", "TakaoPGothic", "Sans Serif"]
@@ -142,8 +143,42 @@ def build_command(proj: Project, out_path: str, workdir: str,
         fc.append("[vc]null[vb]")
         fc.append("[ac]anull[ab]")
 
-    # ---- テロップ ----
     cur = "vb"
+
+    # ---- 立ち絵（口パク）----
+    ch = proj.chara
+    if ch.path and os.path.exists(ch.path):
+        img = QImage(ch.path)
+        if not img.isNull() and img.height() > 0:
+            ch_h = max(2, int(H * ch.size) // 2 * 2)
+            ch_w = max(2, int(img.width() * ch_h / img.height()) // 2 * 2)
+            mx = int(W * 0.02)
+            cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx)
+            cy = H - ch_h
+            flip = ",hflip" if ch.flip else ""
+            spans = open_intervals(proj) if proj.voices else []
+            expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
+            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path]
+            ic = n_in
+            n_in += 1
+            fc.append(f"[{ic}:v]scale={ch_w}:{ch_h}{flip},format=rgba[chc]")
+            has_open = ch.path_open and os.path.exists(ch.path_open)
+            if has_open:
+                fc.append(f"[{cur}][chc]overlay={cx}:{cy}[vch]")
+                cur = "vch"
+                if spans:
+                    args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path_open]
+                    io = n_in
+                    n_in += 1
+                    fc.append(f"[{io}:v]scale={ch_w}:{ch_h}{flip},format=rgba[cho]")
+                    fc.append(f"[{cur}][cho]overlay={cx}:{cy}:enable='{expr}'[vch2]")
+                    cur = "vch2"
+            else:  # 画像 1 枚：しゃべっている間ぴょこぴょこ
+                bob = max(2, int(H * 0.015))
+                fc.append(f"[{cur}][chc]overlay=x={cx}:y='{cy}-{bob}*gt({expr},0)':eval=frame[vch]")
+                cur = "vch"
+
+    # ---- テロップ ----
     for k, tp in enumerate(proj.telops):
         if not tp.text.strip() or tp.end <= tp.start:
             continue

@@ -13,7 +13,7 @@ import time
 from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont
 from PySide6.QtWidgets import (
-    QAbstractSpinBox, QApplication, QCheckBox, QColorDialog, QComboBox, QDoubleSpinBox,
+    QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QColorDialog, QComboBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QToolBar, QVBoxLayout,
@@ -23,7 +23,8 @@ from PySide6.QtWidgets import (
 from . import APP_NAME, __version__
 from .media import (AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, VOICE_EXT, ext, fmt_time,
                     probe, tools_ok, voicevox_text)
-from .model import RESOLUTIONS, Clip, Project, Telop, Voice, new_uid
+from .analysis import MODES, MediaCache, detect_args, keep_segments, parse_detect
+from .model import RESOLUTIONS, Chara, Clip, Project, Telop, Voice, new_uid
 from .preview import Engine, PreviewView
 from .render import build_command
 from .timeline import Timeline
@@ -31,6 +32,10 @@ from .timeline import Timeline
 PROJECT_FILTER = "きりはり窓プロジェクト (*.kirihari)"
 VIDEO_FILTER = "動画・画像 (" + " ".join("*" + e for e in sorted(VIDEO_EXT | IMAGE_EXT)) + ")"
 VOICE_FILTER = "声 (*.wav)"
+IMAGE_FILTER = "画像 (" + " ".join("*" + e for e in sorted(IMAGE_EXT)) + ")"
+AUTOSAVE_DIR = os.path.expanduser("~/.local/share/kirihari-mado")
+AUTOSAVE = os.path.join(AUTOSAVE_DIR, "autosave.kirihari")
+AUTOSAVE_META = os.path.join(AUTOSAVE_DIR, "autosave.json")
 AUDIO_FILTER = "音楽 (" + " ".join("*" + e for e in sorted(AUDIO_EXT)) + ")"
 
 
@@ -81,6 +86,58 @@ def note_label(text):
     return l
 
 
+class SilenceDialog(QDialog):
+    def __init__(self, parent, has_audio):
+        super().__init__(parent)
+        self.setWindowTitle("無音・止まった所の自動カット")
+        l = QVBoxLayout(self)
+        l.addWidget(note_label("選んだ動画の中から、いらない所を探してまとめて切ります。\n"
+                               "あとから Ctrl+Z で元に戻せます。"))
+        f = QFormLayout()
+        self.mode = QComboBox()
+        self.mode.addItems(["音がない所（しゃべっていない所）", "画面が止まっている所（画面録画向け）",
+                            "音がなく、画面も止まっている所"])
+        if not has_audio:
+            self.mode.setCurrentIndex(1)
+            for i in (0, 2):
+                self.mode.model().item(i).setEnabled(False)
+        self.noise = QSlider(Qt.Orientation.Horizontal)
+        self.noise.setRange(-55, -20)
+        self.noise.setValue(-35)
+        self.noise_label = QLabel()
+        nr = QHBoxLayout()
+        nr.addWidget(QLabel("とても静か"))
+        nr.addWidget(self.noise, 1)
+        nr.addWidget(QLabel("少しうるさくても"))
+        self.min_dur = time_spin(10)
+        self.min_dur.setMinimum(0.2)
+        self.min_dur.setValue(0.8)
+        self.pad = time_spin(2)
+        self.pad.setValue(0.15)
+        f.addRow("探す所", self.mode)
+        f.addRow("無音とみなす静かさ", nr)
+        f.addRow("何秒以上続いたら切る", self.min_dur)
+        f.addRow("前後に残す余白", self.pad)
+        l.addLayout(f)
+        self.noise_row = nr
+        self.mode.currentIndexChanged.connect(self._mode)
+        self._mode()
+        bb = QDialogButtonBox()
+        ok = bb.addButton("✂ 探して切る", QDialogButtonBox.ButtonRole.AcceptRole)
+        ok.setDefault(True)
+        bb.addButton("やめる", QDialogButtonBox.ButtonRole.RejectRole)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        l.addWidget(bb)
+        self.resize(520, 0)
+
+    def _mode(self):
+        self.noise.setEnabled(self.mode.currentIndex() != 1)
+
+    def values(self):
+        return MODES[self.mode.currentIndex()], self.noise.value(), self.min_dur.value(), self.pad.value()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -102,7 +159,8 @@ class MainWindow(QMainWindow):
         # ---- プレビュー ----
         self.view = PreviewView()
         self.view.files_dropped.connect(lambda f: self.add_files(f, "", None))
-        self.engine = Engine(self.view, self)
+        self.cache = MediaCache(self.workdir, self)
+        self.engine = Engine(self.view, self, cache=self.cache)
         self.engine.tick.connect(self.on_tick)
         self.engine.playing_changed.connect(self.on_playing)
 
@@ -140,7 +198,9 @@ class MainWindow(QMainWindow):
         self.page_voice = self._page_voice()
         self.page_telop = self._page_telop()
         self.page_bgm = self._page_bgm()
-        for pg in (self.page_start, self.page_clip, self.page_voice, self.page_telop, self.page_bgm):
+        self.page_chara = self._page_chara()
+        for pg in (self.page_start, self.page_clip, self.page_voice, self.page_telop, self.page_bgm,
+                   self.page_chara):
             sc = QScrollArea()
             sc.setWidgetResizable(True)
             sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -164,6 +224,9 @@ class MainWindow(QMainWindow):
         self.timeline.hint.connect(lambda s: self.hint_label.setText(s or self.default_hint))
         self.timeline.files_dropped.connect(lambda row, files, t: self.add_files(files, row, t))
         self.timeline.context.connect(self.on_context)
+        self.timeline.cache = self.cache
+        self.cache.updated.connect(self.timeline.update)
+        self.cache.updated.connect(self.engine.refresh)
         self.tl_scroll = QScrollArea()
         self.tl_scroll.setWidget(self.timeline)
         self.tl_scroll.setWidgetResizable(True)
@@ -177,6 +240,7 @@ class MainWindow(QMainWindow):
         self.auto_telop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         tools.addWidget(self.auto_telop)
         tools.addWidget(small_button("＋ テロップ", self.add_telop, "再生位置にテロップを入れる"))
+        tools.addWidget(small_button("🧍 立ち絵", self.choose_chara, "ずんだもんなどの立ち絵（口パク）を入れる"))
         tools.addWidget(small_button("♪ BGM", self.choose_bgm))
         sep = QFrame()
         sep.setFrameShape(QFrame.Shape.VLine)
@@ -185,6 +249,8 @@ class MainWindow(QMainWindow):
         self.del_btn = small_button("🗑 削除 (Del)", self.delete_selected, "選んでいるものを消す")
         tools.addWidget(self.split_btn)
         tools.addWidget(self.del_btn)
+        tools.addWidget(small_button("🔇 無音カット", self.silence_cut,
+                                     "選んだ動画の、音がない所・画面が止まっている所を自動で切る"))
         tools.addStretch()
         self.total_label = QLabel()
         tools.addWidget(self.total_label)
@@ -219,6 +285,11 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._shortcuts()
         self.set_project(Project())
+        self.autosave_timer = QTimer(self)
+        self.autosave_timer.setInterval(60_000)
+        self.autosave_timer.timeout.connect(self.autosave)
+        self.autosave_timer.start()
+        QTimer.singleShot(500, self.check_recover)
         if not tools_ok():
             QTimer.singleShot(300, lambda: QMessageBox.warning(
                 self, APP_NAME, "ffmpeg が見つかりません。\n端末で次を実行してください：\n\nsudo apt install ffmpeg"))
@@ -298,9 +369,11 @@ class MainWindow(QMainWindow):
         l.addWidget(note_label("背景・立ち絵・画面録画など。下の「🎬 映像」に並びます。"))
         l.addWidget(big_button("② 声を入れる（VOICEVOX）", self.add_voices))
         l.addWidget(note_label("書き出した .wav をまとめて選ぶと、順番に並んでテロップも自動でできます。"))
-        l.addWidget(big_button("③ BGM を入れる", self.choose_bgm))
+        l.addWidget(big_button("③ 立ち絵を入れる（口パク）", self.choose_chara))
+        l.addWidget(note_label("口を閉じた絵と開いた絵（PNG）を入れると、声に合わせて口が動きます。"))
+        l.addWidget(big_button("④ BGM を入れる", self.choose_bgm))
         l.addWidget(note_label("動画の長さに合わせて自動でくり返します。"))
-        l.addWidget(big_button("④ 動画を書き出す", self.export))
+        l.addWidget(big_button("⑤ 動画を書き出す", self.export))
         l.addSpacing(12)
         g = QGroupBox("操作のコツ")
         gl = QVBoxLayout(g)
@@ -313,7 +386,9 @@ class MainWindow(QMainWindow):
             "・ダブルクリック：テロップの文字を直す\n"
             "・右クリック：メニュー\n"
             "・Ctrl+マウスホイール：タイムラインの拡大\n"
-            "・Ctrl+Z：元に戻す")
+            "・Ctrl+Z：元に戻す\n"
+            "・🔇無音カット：しゃべっていない所・画面が止まった所をまとめて切る\n"
+            "・1 分ごとに自動保存。落ちても次に起動したとき復元できます")
         tips.setWordWrap(True)
         gl.addWidget(tips)
         l.addWidget(g)
@@ -351,6 +426,8 @@ class MainWindow(QMainWindow):
         l.addLayout(f)
         l.addWidget(note_label("タイムラインで素材の両端をつまんでも長さを変えられます。"))
         l.addWidget(big_button("✂ 赤い線の所で分割", self.split_here))
+        self.clip_silence_btn = big_button("🔇 無音・止まった所を自動カット", self.silence_cut)
+        l.addWidget(self.clip_silence_btn)
         l.addWidget(big_button("⧉ 複製する", self.dup_clip))
         l.addWidget(big_button("🗑 この素材を消す", self.delete_selected))
         l.addStretch()
@@ -477,6 +554,57 @@ class MainWindow(QMainWindow):
         self.bgm_duck.toggled.connect(self.on_bgm_edit)
         return w
 
+    def _page_chara(self):
+        w = QWidget()
+        l = QVBoxLayout(w)
+        l.addWidget(title_label("🧍 立ち絵"))
+        f = QFormLayout()
+        self.ch_close = QLabel()
+        self.ch_close.setWordWrap(True)
+        self.ch_open = QLabel()
+        self.ch_open.setWordWrap(True)
+        r1 = QHBoxLayout()
+        r1.addWidget(self.ch_close, 1)
+        r1.addWidget(small_button("選ぶ", lambda: self.pick_chara_image("path")))
+        r2 = QHBoxLayout()
+        r2.addWidget(self.ch_open, 1)
+        r2.addWidget(small_button("選ぶ", lambda: self.pick_chara_image("path_open")))
+        r2.addWidget(small_button("なし", lambda: self.set_chara_attr("path_open", "")))
+        f.addRow("口を閉じた絵", r1)
+        f.addRow("口を開けた絵", r2)
+        self.ch_pos = QComboBox()
+        self.ch_pos.addItems(["右下", "左下", "真ん中下"])
+        self.ch_size = QSlider(Qt.Orientation.Horizontal)
+        self.ch_size.setRange(20, 110)
+        self.ch_size_label = QLabel()
+        sr = QHBoxLayout()
+        sr.addWidget(self.ch_size, 1)
+        sr.addWidget(self.ch_size_label)
+        self.ch_flip = QCheckBox("左右反転")
+        self.ch_sens = QSlider(Qt.Orientation.Horizontal)
+        self.ch_sens.setRange(1, 10)
+        self.ch_sens_label = QLabel()
+        se = QHBoxLayout()
+        se.addWidget(self.ch_sens, 1)
+        se.addWidget(self.ch_sens_label)
+        f.addRow("場所", self.ch_pos)
+        f.addRow("大きさ", sr)
+        f.addRow("", self.ch_flip)
+        f.addRow("口パクの感度", se)
+        l.addLayout(f)
+        l.addWidget(note_label(
+            "背景が透明な PNG がおすすめです。口を開けた絵が無いときは、しゃべっている間ぴょこぴょこ動きます。\n"
+            "ずんだもんの立ち絵は PSD 形式のものが多いので、口を閉じた絵・開けた絵を PNG で書き出して使ってください"
+            "（立ち絵・キャラクターの利用規約も確認してください）。"))
+        l.addWidget(big_button("▶ 声の所から再生して確認", self.play_first_voice))
+        l.addWidget(big_button("🗑 立ち絵を外す", self.delete_selected))
+        l.addStretch()
+        self.ch_pos.currentIndexChanged.connect(self.on_chara_edit)
+        self.ch_size.valueChanged.connect(self.on_chara_edit)
+        self.ch_flip.toggled.connect(self.on_chara_edit)
+        self.ch_sens.valueChanged.connect(self.on_chara_edit)
+        return w
+
     # ================================================================
     # プロジェクト全体
     # ================================================================
@@ -516,7 +644,7 @@ class MainWindow(QMainWindow):
         self.engine.proj = p
         self.timeline.set_project(p)
         n = {"clip": len(p.clips), "voice": len(p.voices), "telop": len(p.telops),
-             "bgm": 1 if p.bgm.path else 0}.get(kind, 0)
+             "bgm": 1 if p.bgm.path else 0, "chara": 1 if p.chara.path else 0}.get(kind, 0)
         if 0 <= idx < n:
             self.select(kind, idx)
         else:
@@ -563,7 +691,7 @@ class MainWindow(QMainWindow):
     def select(self, kind, idx):
         self.sel = (kind, idx)
         self.timeline.set_selection(kind, idx)
-        self.panel.setCurrentIndex({"clip": 1, "voice": 2, "telop": 3, "bgm": 4}.get(kind, 0))
+        self.panel.setCurrentIndex({"clip": 1, "voice": 2, "telop": 3, "bgm": 4, "chara": 5}.get(kind, 0))
         self.fill_panel()
 
     def on_timeline_select(self, kind, idx):
@@ -580,6 +708,8 @@ class MainWindow(QMainWindow):
             return lst[idx]
         if kind == "bgm" and self.proj.bgm.path:
             return self.proj.bgm
+        if kind == "chara" and self.proj.chara.path:
+            return self.proj.chara
         return None
 
     def fill_panel(self):
@@ -609,6 +739,7 @@ class MainWindow(QMainWindow):
                 self.clip_vol.setEnabled(c.has_audio)
                 self.clip_vol.setValue(int(round(min(1.0, c.volume) * 100)))
                 self.clip_vol_label.setText(f"{self.clip_vol.value()}%" if c.has_audio else "音なし")
+                self.clip_silence_btn.setVisible(not img)
             elif kind == "voice":
                 v = obj
                 self.voice_name.setText(os.path.basename(v.path))
@@ -635,6 +766,16 @@ class MainWindow(QMainWindow):
                 self._color_btn(self.tp_color, t.color)
                 self._color_btn(self.tp_outline, t.outline)
                 self.tp_box.setChecked(t.box)
+            elif kind == "chara":
+                ch = obj
+                self.ch_close.setText(os.path.basename(ch.path))
+                self.ch_open.setText(os.path.basename(ch.path_open) if ch.path_open else "（なし：ぴょこぴょこ動きます）")
+                self.ch_pos.setCurrentIndex({"right": 0, "left": 1, "center": 2}.get(ch.position, 0))
+                self.ch_size.setValue(int(round(ch.size * 100)))
+                self.ch_size_label.setText(f"{self.ch_size.value()}%")
+                self.ch_flip.setChecked(ch.flip)
+                self.ch_sens.setValue(ch.sens)
+                self.ch_sens_label.setText(str(ch.sens))
             elif kind == "bgm":
                 b = obj
                 self.bgm_name.setText(os.path.basename(b.path))
@@ -699,6 +840,11 @@ class MainWindow(QMainWindow):
         if projects:
             self.open_project(projects[0])
             return
+        if row == "chara":            # 立ち絵の行に画像を落とした
+            imgs = [f for f in files if ext(f) in IMAGE_EXT]
+            if imgs:
+                self.choose_chara(imgs[0], imgs[1] if len(imgs) > 1 else None)
+                files = [f for f in files if f not in imgs]
         clips = [f for f in files if ext(f) in VIDEO_EXT | IMAGE_EXT]
         voices = [f for f in files if ext(f) in VOICE_EXT]
         music = [f for f in files if ext(f) in AUDIO_EXT - VOICE_EXT]
@@ -830,6 +976,192 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     # ================================================================
+    # 立ち絵
+    # ================================================================
+    def choose_chara(self, path=None, path_open=None):
+        if not path:
+            path, _ = QFileDialog.getOpenFileName(self, "立ち絵：口を閉じた絵を選ぶ", self._last_dir("chara"), IMAGE_FILTER)
+            if not path:
+                return
+            self._remember_dir("chara", path)
+            r = QMessageBox.question(self, APP_NAME, "口を開けた絵もありますか？\n（あると声に合わせて口パクします）",
+                                     QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+            if r == QMessageBox.StandardButton.Yes:
+                path_open, _ = QFileDialog.getOpenFileName(self, "立ち絵：口を開けた絵を選ぶ",
+                                                           os.path.dirname(path), IMAGE_FILTER)
+        self.push_undo()
+        old = self.proj.chara
+        self.proj.chara = Chara(path=path, path_open=path_open or "", position=old.position,
+                                size=old.size, flip=old.flip, sens=old.sens)
+        self.select("chara", 0)
+        self.after_change()
+
+    def pick_chara_image(self, attr):
+        path, _ = QFileDialog.getOpenFileName(self, "画像を選ぶ", self._last_dir("chara"), IMAGE_FILTER)
+        if path:
+            self._remember_dir("chara", path)
+            self.set_chara_attr(attr, path)
+
+    def set_chara_attr(self, attr, value):
+        if not self.proj.chara.path and attr != "path":
+            return
+        self.push_undo()
+        setattr(self.proj.chara, attr, value)
+        if attr == "path":
+            self.select("chara", 0)
+        self.after_change()
+
+    def on_chara_edit(self):
+        if self._loading or not self.proj.chara.path:
+            return
+        self.push_undo(("chara",))
+        ch = self.proj.chara
+        ch.position = ["right", "left", "center"][self.ch_pos.currentIndex()]
+        ch.size = self.ch_size.value() / 100
+        ch.flip = self.ch_flip.isChecked()
+        ch.sens = self.ch_sens.value()
+        self.after_change()
+
+    def play_first_voice(self):
+        if self.proj.voices:
+            v = min(self.proj.voices, key=lambda x: x.start)
+            self.engine.seek(v.start)
+            self.engine.play()
+        else:
+            self.flash_hint("まだ声が入っていません。「＋ 声」で入れると口パクを確認できます")
+
+    # ================================================================
+    # 無音・止まった所の自動カット
+    # ================================================================
+    def silence_cut(self):
+        P = self.proj
+        kind, idx = self.sel
+        if kind != "clip" or not (0 <= idx < len(P.clips)) or P.clips[idx].kind != "video":
+            i, _ = self.engine.clip_at(self.engine.t)
+            if i is None or P.clips[i].kind != "video":
+                self.flash_hint("切りたい動画を、下のタイムラインでクリックして選んでから押してください")
+                return
+            idx = i
+            self.select("clip", idx)
+        c = P.clips[idx]
+        dlg = SilenceDialog(self, c.has_audio)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        mode, noise, min_dur, pad = dlg.values()
+        args = detect_args(c.path, c.in_s, c.length, mode, noise, min_dur)
+        prog = QProgressDialog("いらない所を探しています…", "中止", 0, 1000, self)
+        prog.setWindowTitle(APP_NAME)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        prog.setValue(0)
+        proc = QProcess(self)
+        err = []
+        L = c.length
+
+        def on_out():
+            for line in bytes(proc.readAllStandardOutput()).decode(errors="ignore").splitlines():
+                if line.startswith(("out_time_us=", "out_time_ms=")):
+                    try:
+                        prog.setValue(min(999, int(int(line.split("=", 1)[1]) / 1e6 / L * 1000)))
+                    except ValueError:
+                        pass
+
+        def on_err():
+            err.append(bytes(proc.readAllStandardError()).decode(errors="ignore"))
+
+        def on_done(code, st):
+            canceled = prog.wasCanceled()
+            prog.reset()
+            if canceled:
+                return
+            text = "".join(err)
+            cuts = parse_detect(text, mode, L, min_dur)
+            keep = keep_segments(cuts, L, pad)
+            if code != 0 and not cuts:
+                QMessageBox.warning(self, APP_NAME, "調べられませんでした。\n\n" + text[-800:])
+                return
+            removed = L - sum(e - s for s, e in keep)
+            if not keep or removed < 0.1:
+                QMessageBox.information(self, APP_NAME, "切れる所は見つかりませんでした。\n"
+                                        "「静かさ」や「何秒以上」を変えてもう一度試してみてください。")
+                return
+            if idx >= len(self.proj.clips) or self.proj.clips[idx] is not c:
+                return
+            self.push_undo()
+            new = []
+            for s0, e0 in keep:
+                n = copy.deepcopy(c)
+                n.uid = new_uid()
+                n.in_s, n.out_s = round(c.in_s + s0, 3), round(c.in_s + e0, 3)
+                new.append(n)
+            self.proj.clips[idx:idx + 1] = new
+            self.select("clip", idx)
+            self.after_change()
+            QMessageBox.information(
+                self, APP_NAME,
+                f"{len(cuts)} か所を切りました。\n{fmt_time(L)} → {fmt_time(L - removed)}"
+                f"（{removed:.1f} 秒短くなりました）\n\n気に入らなければ Ctrl+Z で元に戻せます。")
+
+        proc.readyReadStandardOutput.connect(on_out)
+        proc.readyReadStandardError.connect(on_err)
+        proc.finished.connect(on_done)
+        prog.canceled.connect(proc.kill)
+        proc.start(args[0], args[1:])
+
+    # ================================================================
+    # 自動保存と復元
+    # ================================================================
+    def autosave(self):
+        if not self.dirty:
+            return
+        try:
+            os.makedirs(AUTOSAVE_DIR, exist_ok=True)
+            self.proj.save(AUTOSAVE + ".tmp")
+            os.replace(AUTOSAVE + ".tmp", AUTOSAVE)
+            with open(AUTOSAVE_META, "w", encoding="utf-8") as f:
+                json.dump({"path": self.path, "time": time.time()}, f, ensure_ascii=False)
+        except OSError:
+            pass
+
+    def clear_autosave(self):
+        for f in (AUTOSAVE, AUTOSAVE_META):
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+
+    def check_recover(self):
+        if not os.path.exists(AUTOSAVE):
+            return
+        meta = {}
+        try:
+            with open(AUTOSAVE_META, encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            pass
+        when = time.strftime("%m月%d日 %H:%M", time.localtime(meta.get("time", os.path.getmtime(AUTOSAVE))))
+        name = os.path.basename(meta.get("path") or "") or "無題"
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setIcon(QMessageBox.Icon.Question)
+        box.setText(f"前回、保存しないまま終わった作業があります。\n（{name}・{when} の自動保存）\n\n続きから復元しますか？")
+        yes = box.addButton("復元する", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton("捨てる", QMessageBox.ButtonRole.DestructiveRole)
+        box.exec()
+        if box.clickedButton() == yes:
+            try:
+                p = Project.load(AUTOSAVE)
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"復元できませんでした：\n{e}")
+                return
+            self.set_project(p, meta.get("path") or "")
+            self.dirty = True
+            self.update_title()
+            self.flash_hint("自動保存から復元しました。忘れずに「保存」してください")
+        else:
+            self.clear_autosave()
+
+    # ================================================================
     # 分割・削除・複製
     # ================================================================
     def split_here(self):
@@ -892,6 +1224,9 @@ class MainWindow(QMainWindow):
             self.select("", -1)
         elif kind == "bgm":
             P.bgm.path = ""
+            self.select("", -1)
+        elif kind == "chara":
+            P.chara = Chara()
             self.select("", -1)
         self.after_change()
 
@@ -960,6 +1295,11 @@ class MainWindow(QMainWindow):
                 menu.addAction("✂ ここで分割", lambda: self.split_at(t))
             menu.addSeparator()
             menu.addAction("🗑 削除", self.delete_selected)
+        elif kind == "chara":
+            menu.addAction("🖼 口を閉じた絵を変える", lambda: self.pick_chara_image("path"))
+            menu.addAction("🖼 口を開けた絵を変える", lambda: self.pick_chara_image("path_open"))
+            menu.addSeparator()
+            menu.addAction("🗑 立ち絵を外す", self.delete_selected)
         elif kind == "bgm":
             menu.addAction("♪ 別の曲にする", self.choose_bgm)
             menu.addAction("🗑 BGM を外す", self.delete_selected)
@@ -967,6 +1307,7 @@ class MainWindow(QMainWindow):
             menu.addAction("💬 ここにテロップ", lambda: self.add_telop(t))
             menu.addAction("＋ 動画・画像を追加", self.add_clips)
             menu.addAction("＋ 声を追加", self.add_voices)
+            menu.addAction("🧍 立ち絵を入れる", self.choose_chara)
             menu.addAction("♪ BGM を選ぶ", self.choose_bgm)
 
     # ================================================================
@@ -1184,7 +1525,10 @@ class MainWindow(QMainWindow):
                                  | QMessageBox.StandardButton.Cancel)
         if r == QMessageBox.StandardButton.Save:
             return self.save()
-        return r == QMessageBox.StandardButton.Discard
+        if r == QMessageBox.StandardButton.Discard:
+            self.clear_autosave()
+            return True
+        return False
 
     def new_project(self):
         if self.maybe_save():
@@ -1223,6 +1567,7 @@ class MainWindow(QMainWindow):
             return False
         self.dirty = False
         self.update_title()
+        self.clear_autosave()
         self.flash_hint("保存しました")
         return True
 
@@ -1240,6 +1585,7 @@ class MainWindow(QMainWindow):
         if self.proc:
             self.proc.kill()
         self.engine.pause()
+        self.clear_autosave()
         shutil.rmtree(self.workdir, ignore_errors=True)
         e.accept()
 

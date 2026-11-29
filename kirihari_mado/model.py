@@ -65,6 +65,17 @@ class Bgm:
     duck: bool = True            # 声が出ている間は BGM を小さくする
 
 
+@dataclass
+class Chara:
+    """立ち絵（口パク）"""
+    path: str = ""               # 口を閉じた画像
+    path_open: str = ""          # 口を開けた画像（なくてもよい）
+    position: str = "right"      # "right" / "left" / "center"
+    size: float = 0.6            # 画面の高さに対する大きさ
+    flip: bool = False           # 左右反転
+    sens: int = 5                # 口パクの感度 1〜10
+
+
 RESOLUTIONS = {
     "横長 1920×1080（通常の動画）": (1920, 1080),
     "横長 1280×720（軽め）": (1280, 720),
@@ -78,6 +89,7 @@ class Project:
     voices: list[Voice] = field(default_factory=list)
     telops: list[Telop] = field(default_factory=list)
     bgm: Bgm = field(default_factory=Bgm)
+    chara: Chara = field(default_factory=Chara)
     width: int = 1920
     height: int = 1080
     fps: int = 30
@@ -126,6 +138,7 @@ class Project:
             "voices": [asdict(v) for v in self.voices],
             "telops": [asdict(t) for t in self.telops],
             "bgm": asdict(self.bgm),
+            "chara": asdict(self.chara),
         }
 
     @classmethod
@@ -138,6 +151,7 @@ class Project:
         p.voices = [Voice(**v) for v in d.get("voices", [])]
         p.telops = [Telop(**t) for t in d.get("telops", [])]
         p.bgm = Bgm(**d.get("bgm", {}))
+        p.chara = Chara(**d.get("chara", {}))
         return p
 
     def save(self, path: str):
