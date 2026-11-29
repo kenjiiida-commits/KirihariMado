@@ -56,7 +56,7 @@ def big_button(text, slot, tip=""):
     b.setMinimumHeight(44)
     b.setStyleSheet("QPushButton{text-align:left; padding:6px 12px; font-size:11pt;}")
     b.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
-    b.clicked.connect(slot)
+    b.clicked.connect(lambda *_: slot())     # 「押された」という印は渡さない
     b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     if tip:
         b.setToolTip(tip)
@@ -65,7 +65,7 @@ def big_button(text, slot, tip=""):
 
 def small_button(text, slot, tip=""):
     b = QPushButton(text)
-    b.clicked.connect(slot)
+    b.clicked.connect(lambda *_: slot())     # 「押された」という印は渡さない
     b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     if tip:
         b.setToolTip(tip)
@@ -398,7 +398,7 @@ class MainWindow(QMainWindow):
 
         def act(text, slot, tip=""):
             a = QAction(text, self)
-            a.triggered.connect(slot)
+            a.triggered.connect(lambda *_: slot())
             a.setToolTip(tip or text)
             tb.addAction(a)
             return a
@@ -426,7 +426,7 @@ class MainWindow(QMainWindow):
                          " border-radius:4px;} QPushButton:hover{background:#f59a22;}")
         au.setToolTip("台本と素材から、声・映像・テロップ・ズーム・効果音まで自動で組み立てる")
         au.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        au.clicked.connect(self.open_auto)
+        au.clicked.connect(lambda *_: self.open_auto())
         tb.addWidget(au)
         tb.addWidget(QLabel(" "))
         cl = QPushButton("🤝 Claudeと相談 ▾")
@@ -447,28 +447,28 @@ class MainWindow(QMainWindow):
         sh.setStyleSheet("QPushButton{padding:6px 12px;}")
         sh.setToolTip("見出しを選んで、縦長のショート動画を書き出す")
         sh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        sh.clicked.connect(self.open_shorts)
+        sh.clicked.connect(lambda *_: self.open_shorts())
         tb.addWidget(sh)
         tb.addWidget(QLabel(" "))
         po = QPushButton("📝 投稿の準備")
         po.setStyleSheet("QPushButton{padding:6px 12px;}")
         po.setToolTip("チャプター・概要欄・字幕ファイルを作る")
         po.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        po.clicked.connect(self.open_post)
+        po.clicked.connect(lambda *_: self.open_post())
         tb.addWidget(po)
         tb.addWidget(QLabel(" "))
         th = QPushButton("🖼 サムネイル")
         th.setStyleSheet("QPushButton{padding:6px 12px;}")
         th.setToolTip("YouTube 用のサムネイル画像（1280×720）を作る")
         th.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        th.clicked.connect(self.open_thumbnail)
+        th.clicked.connect(lambda *_: self.open_thumbnail())
         tb.addWidget(th)
         tb.addWidget(QLabel(" "))
         ex = QPushButton("💾 動画を書き出す")
         ex.setStyleSheet("QPushButton{background:#2b7de9; color:white; font-weight:bold; padding:6px 16px;"
                          " border-radius:4px;} QPushButton:hover{background:#3d8df5;}")
         ex.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        ex.clicked.connect(self.export)
+        ex.clicked.connect(lambda *_: self.export())
         tb.addWidget(ex)
 
     def _shortcuts(self):
@@ -1156,6 +1156,8 @@ class MainWindow(QMainWindow):
             self.choose_bgm(music[0])
 
     def add_clips(self, files=None, at_time=None):
+        if isinstance(files, bool):
+            files = None
         if not files:
             files, _ = QFileDialog.getOpenFileNames(self, "動画・画像を選ぶ", self._last_dir("clip"), VIDEO_FILTER)
         if not files:
@@ -1194,6 +1196,8 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def add_voices(self, files=None, at_time=None):
+        if isinstance(files, bool):
+            files = None
         if not files:
             files, _ = QFileDialog.getOpenFileNames(self, "声（VOICEVOX の .wav）を選ぶ", self._last_dir("voice"),
                                                     VOICE_FILTER)
@@ -1257,6 +1261,8 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def add_telop(self, at=None):
+        if isinstance(at, bool):
+            at = None
         t0 = round(self.engine.t if at is None else at, 2)
         self.push_undo()
         t = Telop(text="テロップ", start=t0, end=t0 + 3, **self._telop_style())
@@ -1269,6 +1275,8 @@ class MainWindow(QMainWindow):
         self.tp_text.selectAll()
 
     def choose_bgm(self, path=None):
+        if isinstance(path, bool):
+            path = None
         from .bgmlib import BgmLibraryDialog, credit_for
         if not path:
             d = BgmLibraryDialog(self)
@@ -1289,6 +1297,12 @@ class MainWindow(QMainWindow):
     # ================================================================
     def add_cast(self, path=None, path_open=None, name=None):
         """キャラ（話す人）を追加。登録した立ち絵から選ぶ"""
+        if isinstance(path, bool):
+            path = None
+        if isinstance(path_open, bool):
+            path_open = None
+        if isinstance(name, bool):
+            name = None
         if path is None and name is None:
             from .library import LibraryDialog
             dlg = LibraryDialog(self)
@@ -1875,6 +1889,8 @@ class MainWindow(QMainWindow):
     # Claude と相談
     # ================================================================
     def open_help(self, topic="welcome"):
+        if not isinstance(topic, str):
+            topic = "welcome"
         from .help import HelpDialog
         if getattr(self, "_help", None) is None:
             self._help = HelpDialog(self, topic)
@@ -1971,6 +1987,8 @@ class MainWindow(QMainWindow):
             subprocess.Popen(["xdg-open", out_dir])
 
     def open_material_zip(self, path=None):
+        if isinstance(path, bool):
+            path = None
         from .plan import extract_zip
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "素材の zip を選ぶ", self._last_dir("zip"), "zip (*.zip)")
@@ -1992,6 +2010,8 @@ class MainWindow(QMainWindow):
         return dest
 
     def load_plan_file(self, path=None):
+        if isinstance(path, bool):
+            path = None
         from .plan import PlanBuilder, PlanError, index_files, load_plan, needed_files
         if not path:
             path, _ = QFileDialog.getOpenFileName(self, "Claude の編集指示ファイルを選ぶ", self._last_dir("plan"),
@@ -2543,6 +2563,10 @@ class MainWindow(QMainWindow):
     # 書き出し
     # ================================================================
     def export(self, proj=None, name=None):
+        if not isinstance(proj, Project):     # ボタンから呼ばれたとき（True/False が来る）
+            proj = None
+        if not isinstance(name, str):
+            name = None
         if not tools_ok():
             QMessageBox.warning(self, APP_NAME, "ffmpeg が見つかりません。\nsudo apt install ffmpeg で入れてください。")
             return
@@ -2654,6 +2678,8 @@ class MainWindow(QMainWindow):
             self.set_project(Project())
 
     def open_project(self, path=None):
+        if isinstance(path, bool):
+            path = None
         if not self.maybe_save():
             return
         if not path:
