@@ -196,12 +196,10 @@ class LibraryDialog(QDialog):
         lay.addWidget(QLabel("使いたい立ち絵を選んでください。台本の「名前：」とキャラ名が同じなら、"
                              "次からは自動で付きます。"))
         self.list = QListWidget()
-        self.list.setViewMode(QListWidget.ViewMode.IconMode)
-        self.list.setIconSize(QSize(120, 160))
-        self.list.setGridSize(QSize(170, 230))
-        self.list.setResizeMode(QListWidget.ResizeMode.Adjust)
-        self.list.setMovement(QListWidget.Movement.Static)
-        self.list.setWordWrap(True)
+        # 縦に並べる表示（アイコンを並べる表示は、環境によって画面が固まることがあるため）
+        self.list.setViewMode(QListWidget.ViewMode.ListMode)
+        self.list.setIconSize(QSize(72, 96))
+        self.list.setSpacing(4)
         self.list.itemDoubleClicked.connect(lambda _: self.use())
         self.list.currentRowChanged.connect(self.show_info)
         lay.addWidget(self.list, 1)
@@ -218,7 +216,8 @@ class LibraryDialog(QDialog):
         self.use_btn.setStyleSheet("QPushButton{background:#2b7de9; color:white; font-weight:bold; padding:6px 14px;}")
         self.use_btn.clicked.connect(self.use)
         close = QPushButton("閉じる")
-        close.clicked.connect(self.reject)
+        close.setAutoDefault(False)
+        close.clicked.connect(lambda: self.done(QDialog.DialogCode.Rejected))
         row.addWidget(self.use_btn)
         row.addWidget(close)
         lay.addLayout(row)
@@ -229,9 +228,9 @@ class LibraryDialog(QDialog):
         self.list.clear()
         for e in self.items:
             img = QImage(e["path"])
-            pm = QPixmap.fromImage(img.scaled(120, 160, Qt.AspectRatioMode.KeepAspectRatio,
+            pm = QPixmap.fromImage(img.scaled(72, 96, Qt.AspectRatioMode.KeepAspectRatio,
                                               Qt.TransformationMode.SmoothTransformation)) if not img.isNull() else QPixmap()
-            it = QListWidgetItem(QIcon(pm), f"{e['label']}\n（{e['chara']}）")
+            it = QListWidgetItem(QIcon(pm), f"  {e['label']}（キャラ名：{e['chara']}）")
             self.list.addItem(it)
         if select_id:
             for i, e in enumerate(self.items):
