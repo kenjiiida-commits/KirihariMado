@@ -83,6 +83,8 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   立ち絵の置き場所は `position`（"left" / "right" / "center"）、`size`（画面の高さに対する割合、例 0.6）、
   `dx`・`dy`（画面の幅・高さに対する割合でずらす。dx は＋で右、dy は＋で下。例 dy: 0.15 で少し下げる）。
   画面録画の大事なところ（左のメニューなど）に立ち絵がかぶらないようにすると見やすい。
+- `line_telop` … セリフのテロップの見た目（省略可）。`position`（"top" / "center" / "bottom"）、`size`（標準 64）、
+  `box`（true で半透明の帯を敷く）。録画の下に字幕などが入っているときは `"position": "top"` にするとぶつからない。
 - `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
   雰囲気が合う曲を選んでください。`volume` は 0〜1（声の間は自動で小さくなる）
 - `scenes` … 場面の並び。各場面の `title` は YouTube のチャプター（目次）になる。
@@ -426,6 +428,17 @@ class PlanBuilder(QObject):
             prog.setLabelText(t)
             QApplication.processEvents()
 
+        # セリフのテロップの見た目（編集指示の line_telop）
+        lt = plan.get("line_telop") if isinstance(plan.get("line_telop"), dict) else {}
+
+        def line_style(tp):
+            if lt.get("position") in ("top", "center", "bottom"):
+                tp.position = lt["position"]
+            if isinstance(lt.get("size"), (int, float)):
+                tp.size = int(lt["size"])
+            if isinstance(lt.get("box"), bool):
+                tp.box = lt["box"]
+
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             win.push_undo()
@@ -482,7 +495,8 @@ class PlanBuilder(QObject):
                         path, L = voices[k_line]
                         v = Voice(path, start=round(cur, 2), length=L, text=text, cast=name)
                         P.voices.append(v)
-                        win._telop_for_voice(v)
+                        lt_ = win._telop_for_voice(v)
+                        line_style(lt_)
                         line_starts.append(cur)
                         cur = v.end + gap
                     else:   # 声なし：文字数から長さを決めてテロップだけ
@@ -491,6 +505,7 @@ class PlanBuilder(QObject):
                         P.telops.append(Telop(text=text, start=round(cur, 2), end=round(cur + L, 2),
                                               **dict(win._telop_style(), **({"color": c.color, "outline": c.outline}
                                                                             if c else {}))))
+                        line_style(P.telops[-1])
                         line_starts.append(cur)
                         cur += L + gap
                     first = False
