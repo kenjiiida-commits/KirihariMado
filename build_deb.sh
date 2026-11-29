@@ -1,0 +1,44 @@
+#!/bin/bash
+# きりはり窓の DEB パッケージを作る:  ./build_deb.sh
+set -e
+cd "$(dirname "$0")"
+VER=$(python3 -c "import re;print(re.search(r'\"(.+?)\"',open('kirihari_mado/__init__.py').read()).group(1))")
+PKG=kirihari-mado
+B=build/${PKG}_${VER}_all
+rm -rf "$B"
+mkdir -p "$B/DEBIAN" "$B/usr/bin" "$B/usr/lib/$PKG" "$B/usr/share/applications" \
+         "$B/usr/share/icons/hicolor/scalable/apps" "$B/usr/share/doc/$PKG"
+cp -r kirihari_mado "$B/usr/lib/$PKG/"
+find "$B" -name "__pycache__" -prune -exec rm -rf {} +
+install -m 755 kirihari-mado "$B/usr/lib/$PKG/kirihari-mado"
+ln -s "../lib/$PKG/kirihari-mado" "$B/usr/bin/kirihari-mado"
+install -m 644 kirihari-mado.desktop "$B/usr/share/applications/"
+install -m 644 kirihari-mado.svg "$B/usr/share/icons/hicolor/scalable/apps/"
+install -m 644 LICENSE README.md "$B/usr/share/doc/$PKG/"
+SIZE=$(du -sk "$B/usr" | cut -f1)
+cat > "$B/DEBIAN/control" <<CTRL
+Package: $PKG
+Version: $VER
+Section: video
+Priority: optional
+Architecture: all
+Installed-Size: $SIZE
+Depends: python3, python3-pyside6.qtcore, python3-pyside6.qtgui, python3-pyside6.qtwidgets, python3-pyside6.qtmultimedia, python3-pyside6.qtmultimediawidgets, ffmpeg, fonts-noto-cjk
+Maintainer: Kenji Iida <kenjiiida-commits@users.noreply.github.com>
+Homepage: https://github.com/kenjiiida-commits/KirihariMado
+Description: Simple video editor for YouTube creators
+ Kirihari-mado is an easy video editor for Ubuntu, designed for
+ people moving from Windows. Cut and join clips, add captions,
+ place VOICEVOX voice files (captions are created automatically
+ from the lines), add background music with auto ducking, and
+ export MP4 in 1080p, 720p or vertical (Shorts) size.
+CTRL
+cat > "$B/DEBIAN/postinst" <<'POST'
+#!/bin/sh
+set -e
+command -v update-desktop-database >/dev/null && update-desktop-database -q /usr/share/applications || true
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q -f /usr/share/icons/hicolor || true
+POST
+chmod 755 "$B/DEBIAN/postinst"
+dpkg-deb --root-owner-group --build "$B" "build/${PKG}_${VER}_all.deb"
+echo "できました: build/${PKG}_${VER}_all.deb"

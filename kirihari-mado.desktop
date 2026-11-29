@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Kirihari-mado
+Name[ja]=きりはり窓
+GenericName=Video Editor
+GenericName[ja]=動画編集
+Comment=Simple video editor for YouTube (cut, captions, VOICEVOX voices, BGM)
+Comment[ja]=YouTube向けのかんたん動画編集（カット・テロップ・ずんだもん音声・BGM）
+Exec=kirihari-mado %F
+Icon=kirihari-mado
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+Keywords=video;edit;youtube;voicevox;動画;編集;テロップ;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;
+StartupWMClass=kirihari-mado
