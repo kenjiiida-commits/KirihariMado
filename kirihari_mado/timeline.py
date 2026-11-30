@@ -13,7 +13,7 @@ ROWS = [("clip", "🎬 映像"), ("voice", "🗣 声"), ("telop", "💬 テロ�
         ("chara", "🧍 キャラ"), ("bgm", "♪ BGM")]
 COLORS = {"clip": "#3d7bd9", "image": "#2f9bb0", "voice": "#3aa65a", "telop": "#d9902f", "bgm": "#8a5cc7", "chara": "#c25a8c",
           "ov_image": "#5a8f3c", "ov_sound": "#b0475a", "ov_zoom": "#6a6a6a"}
-HEAD_W = 96
+HEAD_W = 128
 RULER_H = 26
 ROW_H = {"clip": 66, "voice": 38, "telop": 36, "overlay": 34, "chara": 36, "bgm": 26}
 EDGE = 7          # 端をつまめる幅(px)
@@ -28,6 +28,7 @@ class Timeline(QWidget):
     hint = Signal(str)                   # 画面下の説明文
     files_dropped = Signal(str, list, float)
     context = Signal(str, int, float, object)  # 右クリック (種類, 番号, 時刻, QMenu)
+    add_requested = Signal(str, object)  # 段の名前の横の「＋」を押した（段, 画面の位置）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -68,6 +69,23 @@ class Timeline(QWidget):
 
     def t_of(self, x):
         return max(0.0, (x - HEAD_W) / self.pps)
+
+    _plus_hover = ""
+
+    def _head_x(self):
+        """見出しを描く左はし（横に動かしたときも見える所）"""
+        return max(0, self.visibleRegion().boundingRect().left())
+
+    def _plus_rect(self, kind):
+        top = self.row_top(kind)
+        h = min(24, ROW_H[kind] - 6)
+        return QRectF(self._head_x() + HEAD_W - 34, top + (ROW_H[kind] - h) / 2, 28, h)
+
+    def _plus_at(self, pos):
+        for k, _ in ROWS:
+            if self._plus_rect(k).contains(pos):
+                return k
+        return ""
 
     def row_top(self, kind):
         y = RULER_H + 2
@@ -279,13 +297,22 @@ class Timeline(QWidget):
             p.setBrush(QColor(61, 123, 217, 170))
             p.setPen(QPen(QColor("#ffe14d"), 2))
             p.drawRoundedRect(g, 5, 5)
-        # 見出し
+        # 見出し（横に動かしても左に残る）と「＋」
+        hx = self._head_x()
         for k, name in ROWS:
             top = self.row_top(k)
-            p.fillRect(QRectF(0, top, HEAD_W - 2, ROW_H[k]), QColor("#141517"))
+            p.fillRect(QRectF(hx, top, HEAD_W - 2, ROW_H[k]), QColor("#141517"))
             p.setPen(QColor("#e0e0e0"))
-            p.drawText(QRectF(8, top, HEAD_W - 12, ROW_H[k]), Qt.AlignmentFlag.AlignVCenter, name)
-        p.fillRect(QRectF(0, 0, HEAD_W - 2, RULER_H), QColor("#141517"))
+            p.drawText(QRectF(hx + 8, top, HEAD_W - 44, ROW_H[k]), Qt.AlignmentFlag.AlignVCenter, name)
+            r = self._plus_rect(k)
+            hot = self._plus_hover == k
+            p.setPen(QPen(QColor("#5aa0ff" if hot else "#4a5058"), 1))
+            p.setBrush(QColor("#2b7de9" if hot else "#26292e"))
+            p.drawRoundedRect(r, 5, 5)
+            p.setPen(QColor("#ffffff"))
+            p.drawText(r, Qt.AlignmentFlag.AlignCenter, "＋")
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.fillRect(QRectF(hx, 0, HEAD_W - 2, RULER_H), QColor("#141517"))
         # チャプターの目印
         p.setFont(small)
         for c in self.proj.chapters if self.proj else []:
@@ -423,6 +450,13 @@ class Timeline(QWidget):
             return
         if e.button() != Qt.MouseButton.LeftButton:
             return
+        k = self._plus_at(pos)
+        if k:
+            self.add_requested.emit(k, e.globalPosition().toPoint())
+            return
+        hx = self._head_x()
+        if hx <= pos.x() < hx + HEAD_W and pos.y() >= RULER_H:
+            return                       # 見出しの所は何もしない
         if pos.y() < RULER_H or pos.x() < HEAD_W:
             self.drag = {"mode": "scrub"}
             self.seek.emit(t)
@@ -471,6 +505,14 @@ class Timeline(QWidget):
         t = self.t_of(pos.x())
         d = self.drag
         if not d:
+            k = self._plus_at(pos)
+            if k != self._plus_hover:
+                self._plus_hover = k
+                self.update()
+            if k:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+                self.hint.emit(dict(ROWS)[k].split(" ", 1)[-1] + " を入れる")
+                return
             self._hover(pos)
             return
         if d["mode"] == "scrub":

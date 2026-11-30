@@ -11,7 +11,7 @@ import tempfile
 import time
 
 from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize
-from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter, QCursor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QMenu, QColorDialog, QComboBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -324,31 +324,37 @@ class MainWindow(QMainWindow):
         self.tl_scroll.setWidgetResizable(True)
         self.tl_scroll.setMinimumHeight(self.timeline.minimumHeight() + 18)
 
-        tools = QHBoxLayout()
-        tools.addWidget(small_button("＋ 動画・画像", self.add_clips, "背景・録画・画像を入れる"))
-        tools.addWidget(small_button("📜 台本から声", self.open_script, "台本を書くと VOICEVOX で声を作って並べる"))
-        tools.addWidget(small_button("＋ 声", self.add_voices, "VOICEVOX で書き出した .wav を入れる"))
+        self.timeline.add_requested.connect(self.on_row_add)
+        self.tl_scroll.horizontalScrollBar().valueChanged.connect(lambda *_: self.timeline.update())
+
+        # 「＋」から出すメニュー（声・重ね）
         self.auto_telop = QCheckBox("テロップも自動で")
-        self.auto_telop.setChecked(True)
-        self.auto_telop.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        tools.addWidget(self.auto_telop)
-        tools.addWidget(small_button("＋ テロップ", self.add_telop, "再生位置にテロップを入れる"))
-        self.ov_btn = small_button("✨ 重ね ▾", lambda: None, "効果音・画像・ズームを入れる")
+        self.auto_telop.setChecked(self.settings.value("voice/auto_telop", True, type=bool))
+        self.auto_telop.toggled.connect(lambda on: self.settings.setValue("voice/auto_telop", bool(on)))
+        self.voice_menu = QMenu(self)
+        self.voice_menu.addAction("📜 台本から声を作る（VOICEVOX）", lambda *_: self.open_script())
+        self.voice_menu.addAction("＋ 声のファイル（.wav）を入れる", lambda *_: self.add_voices())
+        self.voice_menu.addSeparator()
+        a_tel = self.voice_menu.addAction("💬 声を入れたらテロップも自動で作る")
+        a_tel.setCheckable(True)
+        a_tel.setChecked(self.auto_telop.isChecked())
+        a_tel.toggled.connect(self.auto_telop.setChecked)
+        self.voice_menu.addAction("📖 読み方の辞書", lambda *_: self.open_yomi())
         ov_menu = QMenu(self)
-        ov_menu.addAction("🔊 効果音を入れる", self.add_sound)
-        ov_menu.addAction("🖼 画像を重ねる", self.add_overlay_image)
-        ov_menu.addAction("🔍 ズームを入れる", self.add_zoom)
+        ov_menu.addAction("🔊 効果音を入れる", lambda *_: self.add_sound())
+        ov_menu.addAction("🖼 画像を重ねる", lambda *_: self.add_overlay_image())
+        ov_menu.addAction("🔍 ズームを入れる", lambda *_: self.add_zoom())
         ov_menu.addSeparator()
         ov_menu.addAction("🎞 最後に入れる映像を付ける", lambda *_: self.add_outro())
         ov_menu.addAction("🎞 最後に入れる映像を登録する…", lambda *_: self.register_outro())
         ov_menu.addAction("🎬 終わりの画面（エンド画面）を付ける", lambda *_: self.add_end_screen())
-        self.ov_btn.setMenu(ov_menu)
-        tools.addWidget(self.ov_btn)
-        tools.addWidget(small_button("🧍 キャラ", self.add_cast, "話す人（立ち絵・テロップの色）を追加"))
-        tools.addWidget(small_button("♪ BGM", self.choose_bgm))
-        sep = QFrame()
-        sep.setFrameShape(QFrame.Shape.VLine)
-        tools.addWidget(sep)
+        self.ov_menu = ov_menu
+
+        # タイムラインの下：直す道具だけ
+        tools = QHBoxLayout()
+        lab = QLabel("直す：")
+        lab.setStyleSheet("color:#9aa0a8; font-weight:bold;")
+        tools.addWidget(lab)
         self.split_btn = small_button("✂ 分割 (S)", self.split_here, "赤い線の所で 2 つに切る")
         self.del_btn = small_button("🗑 削除 (Del)", self.delete_selected, "選んでいるものを消す")
         tools.addWidget(self.split_btn)
@@ -356,6 +362,10 @@ class MainWindow(QMainWindow):
         tools.addWidget(small_button("🔇 無音カット", self.silence_cut,
                                      "選んだ動画の、音がない所・画面が止まっている所を自動で切る"))
         tools.addWidget(small_button("🔖 チャプター", self.add_chapter, "赤い線の所にチャプター（目次）を入れる"))
+        tools.addSpacing(16)
+        tip = QLabel("素材は、タイムラインの段の名前の横の「＋」から入れます")
+        tip.setStyleSheet("color:#7d838b;")
+        tools.addWidget(tip)
         tools.addStretch()
         self.total_label = QLabel()
         tools.addWidget(self.total_label)
@@ -417,15 +427,37 @@ class MainWindow(QMainWindow):
             tb.addAction(a)
             return a
 
-        act("新規", self.new_project)
-        act("開く", self.open_project)
-        act("保存", self.save, "保存（Ctrl+S）")
-        tpl = QToolButton()
-        tpl.setText("⭐ いつもの設定")
-        tpl.setToolTip("キャラの場所・大きさ、BGM、テロップの見た目を覚えておき、次の動画で使う")
-        tpl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        tpl.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        tm = QMenu(tpl)
+        def step(text):
+            lab = QLabel(text)
+            lab.setStyleSheet("color:#8a9099; font-weight:bold; padding:0 4px 0 10px;")
+            tb.addWidget(lab)
+
+        def arrow():
+            lab = QLabel("→")
+            lab.setStyleSheet("color:#6b7178; font-size:18px; padding:0 6px;")
+            tb.addWidget(lab)
+
+        def btn(text, slot, tip, style="QPushButton{padding:6px 12px;}"):
+            b = QPushButton(text)
+            b.setStyleSheet(style)
+            b.setToolTip(tip)
+            b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+            b.clicked.connect(lambda *_: slot())
+            tb.addWidget(b)
+            return b
+
+        # ファイル（新規・開く・保存・いつもの設定）
+        fb = QToolButton()
+        fb.setText("📁 ファイル")
+        fb.setToolTip("新規・開く・保存・いつもの設定")
+        fb.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        fb.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        fm = QMenu(fb)
+        fm.addAction("📄 新しく作る", lambda *_: self.new_project())
+        fm.addAction("📂 開く…", lambda *_: self.open_project())
+        fm.addAction("💾 保存（Ctrl+S）", lambda *_: self.save())
+        fm.addSeparator()
+        tm = fm.addMenu("⭐ いつもの設定")
         a = tm.addAction("💾 今の設定を「いつもの設定」として保存")
         a.triggered.connect(lambda *_: self.save_template())
         a = tm.addAction("⭐ 「いつもの設定」を今の動画に当てはめる")
@@ -437,30 +469,27 @@ class MainWindow(QMainWindow):
         self.act_tpl_auto.toggled.connect(lambda on: self.settings.setValue("template/auto", bool(on)))
         a = tm.addAction("中身を見る")
         a.triggered.connect(lambda *_: self.show_template())
-        tpl.setMenu(tm)
-        tb.addWidget(tpl)
+        fb.setMenu(fm)
+        tb.addWidget(fb)
         tb.addSeparator()
-        self.undo_act = act("↶ 元に戻す", self.undo, "元に戻す（Ctrl+Z）")
+        self.undo_act = act("↶ 戻す", self.undo, "元に戻す（Ctrl+Z）")
         self.redo_act = act("↷ やり直す", self.redo, "やり直す（Ctrl+Shift+Z）")
         tb.addSeparator()
-        act("❓ ヘルプ", lambda: self.open_help(), "使い方（F1）")
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        tb.addWidget(spacer)
-        tb.addWidget(QLabel("動画の形 "))
+        tb.addWidget(QLabel(" 動画の形 "))
         self.res_combo = QComboBox()
         self.res_combo.addItems(list(RESOLUTIONS.keys()))
         self.res_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.res_combo.currentTextChanged.connect(self.on_resolution)
         tb.addWidget(self.res_combo)
-        tb.addWidget(QLabel("  "))
-        au = QPushButton("🪄 おまかせ")
-        au.setStyleSheet("QPushButton{background:#e8890c; color:white; font-weight:bold; padding:6px 14px;"
-                         " border-radius:4px;} QPushButton:hover{background:#f59a22;}")
-        au.setToolTip("台本と素材から、声・映像・テロップ・ズーム・効果音まで自動で組み立てる")
-        au.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        au.clicked.connect(lambda *_: self.open_auto())
-        tb.addWidget(au)
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        tb.addWidget(spacer)
+
+        # ① 作る
+        step("① 作る")
+        btn("🪄 おまかせ", self.open_auto, "台本と素材から、声・映像・テロップ・ズーム・効果音まで自動で組み立てる",
+            "QPushButton{background:#e8890c; color:white; font-weight:bold; padding:6px 14px;"
+            " border-radius:4px;} QPushButton:hover{background:#f59a22;}")
         tb.addWidget(QLabel(" "))
         cl = QPushButton("🤝 Claudeと相談 ▾")
         cl.setStyleSheet("QPushButton{background:#c96442; color:white; font-weight:bold; padding:6px 14px;"
@@ -468,41 +497,20 @@ class MainWindow(QMainWindow):
         cl.setToolTip("素材を Claude に送って相談し、返ってきた編集指示ファイルで組み立てる")
         cl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         cm = QMenu(self)
-        cm.addAction("📦 ① 相談用の zip を作る（Claude に送る）", self.consult_zip)
-        cm.addAction("📥 ② Claude の編集指示を読み込む", self.load_plan_file)
+        cm.addAction("📦 ① 相談用の zip を作る（Claude に送る）", lambda *_: self.consult_zip())
+        cm.addAction("📥 ② Claude の編集指示を読み込む", lambda *_: self.load_plan_file())
         cm.addSeparator()
-        cm.addAction("📂 素材の zip を開く（展開して素材にする）", self.open_material_zip)
-        cm.addAction("❓ 使い方", self.consult_help)
+        cm.addAction("📂 素材の zip を開く（展開して素材にする）", lambda *_: self.open_material_zip())
+        cm.addAction("❓ 使い方", lambda *_: self.consult_help())
         cl.setMenu(cm)
         tb.addWidget(cl)
-        tb.addWidget(QLabel(" "))
-        sh = QPushButton("📱 ショート")
-        sh.setStyleSheet("QPushButton{padding:6px 12px;}")
-        sh.setToolTip("見出しを選んで、縦長のショート動画を書き出す")
-        sh.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        sh.clicked.connect(lambda *_: self.open_shorts())
-        tb.addWidget(sh)
-        tb.addWidget(QLabel(" "))
-        po = QPushButton("📝 投稿の準備")
-        po.setStyleSheet("QPushButton{padding:6px 12px;}")
-        po.setToolTip("チャプター・概要欄・字幕ファイルを作る")
-        po.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        po.clicked.connect(lambda *_: self.open_post())
-        tb.addWidget(po)
-        tb.addWidget(QLabel(" "))
-        th = QPushButton("🖼 サムネイル")
-        th.setStyleSheet("QPushButton{padding:6px 12px;}")
-        th.setToolTip("YouTube 用のサムネイル画像（1280×720）を作る")
-        th.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        th.clicked.connect(lambda *_: self.open_thumbnail())
-        tb.addWidget(th)
-        tb.addWidget(QLabel(" "))
-        ex = QPushButton("💾 動画を書き出す")
-        ex.setStyleSheet("QPushButton{background:#2b7de9; color:white; font-weight:bold; padding:6px 16px;"
-                         " border-radius:4px;} QPushButton:hover{background:#3d8df5;}")
-        ex.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        ex.clicked.connect(lambda *_: self.export())
-        tb.addWidget(ex)
+        arrow()
+
+        # ② 書き出す
+        step("② 書き出す")
+        btn("💾 動画を書き出す", self.export, "動画ファイル（.mp4）にする",
+            "QPushButton{background:#2b7de9; color:white; font-weight:bold; padding:6px 16px;"
+            " border-radius:4px;} QPushButton:hover{background:#3d8df5;}")
         exm = QToolButton()
         exm.setText("⚙")
         exm.setToolTip("書き出しの設定")
@@ -524,6 +532,17 @@ class MainWindow(QMainWindow):
         a.triggered.connect(lambda *_: self.test_gpu())
         exm.setMenu(m)
         tb.addWidget(exm)
+        arrow()
+
+        # ③ 投稿
+        step("③ 投稿")
+        btn("🖼 サムネイル", self.open_thumbnail, "YouTube 用のサムネイル画像（1280×720）を作る")
+        tb.addWidget(QLabel(" "))
+        btn("📝 投稿の準備", self.open_post, "タイトル・概要欄・チャプター・字幕ファイルを作る")
+        tb.addWidget(QLabel(" "))
+        btn("📱 ショート", self.open_shorts, "見出しを選んで、縦長のショート動画を書き出す")
+        tb.addSeparator()
+        act("❓", lambda: self.open_help(), "使い方（F1）")
 
     def _shortcuts(self):
         def sc(key, slot):
@@ -578,7 +597,7 @@ class MainWindow(QMainWindow):
         l.addWidget(note_label("背景・立ち絵・画面録画など。下の「🎬 映像」に並びます。"))
         l.addWidget(big_button("② 台本から声を作る（VOICEVOX）", self.open_script))
         l.addWidget(note_label("「ずんだもん：こんにちは」のように台本を書くと、声・テロップ・チャプターが自動でできます。"
-                               "書き出した .wav を「＋ 声」で入れることもできます。"))
+                               "書き出した .wav を「🗣 声」の横の「＋」で入れることもできます。"))
         l.addWidget(big_button("③ キャラの立ち絵を選ぶ（口パク）", self.add_cast))
         l.addWidget(note_label("立ち絵はクレジット（作者・入手先）と一緒に登録しておけば、次から選ぶだけ。"
                                "概要欄にもクレジットが自動で入ります。"))
@@ -1157,7 +1176,7 @@ class MainWindow(QMainWindow):
                 self.ov_zoom_label.setText(f"×{o.zoom:.1f}")
                 self.ov_note.setText({
                     "image": "矢印・説明の画像・ロゴなどを、好きな時間だけ重ねられます。背景が透明な PNG がおすすめです。",
-                    "sound": "効果音は「✨ 重ね ▾」→「効果音を入れる」で、入っている音か自分のファイルから選べます。",
+                    "sound": "効果音は「✨ 重ね」の横の「＋」→「効果音を入れる」で、入っている音か自分のファイルから選べます。",
                     "zoom": "画面録画の一部を大きく見せます。位置のスライダーで、大きくしたい場所に合わせてください。"
                             "始めと終わりはなめらかに動きます。"}[o.kind])
             elif kind == "bgm":
@@ -1465,6 +1484,21 @@ class MainWindow(QMainWindow):
                 template.apply_cast(c, look)
         return c
 
+    # ---- 段の「＋」 ----
+    def on_row_add(self, row, gpos):
+        if row == "clip":
+            self.add_clips()
+        elif row == "voice":
+            self.voice_menu.exec(gpos)
+        elif row == "telop":
+            self.add_telop()
+        elif row == "overlay":
+            self.ov_menu.exec(gpos)
+        elif row == "chara":
+            self.add_cast()
+        elif row == "bgm":
+            self.choose_bgm()
+
     # ---- 最後に入れる映像（毎回同じしめくくりの映像） ----
     def _outro(self):
         """登録した「最後に入れる映像」→ {"path", "in_s", "out_s"} か None"""
@@ -1523,7 +1557,7 @@ class MainWindow(QMainWindow):
             return False
         o = self._outro()
         self.flash_hint(f"「{os.path.basename(o['path'])}」を最後に入れる映像にしました"
-                        f"（{fmt_time(o['out_s'] - o['in_s'])}）。「✨ 重ね ▾」→「🎞 最後に入れる映像を付ける」で付けられます")
+                        f"（{fmt_time(o['out_s'] - o['in_s'])}）。「✨ 重ね」の横の「＋」→「🎞 最後に入れる映像を付ける」で付けられます")
         return True
 
     def _hold_for_voices(self, P):
@@ -1804,7 +1838,7 @@ class MainWindow(QMainWindow):
             self.push_undo()
             self._apply_entry(c, d.result_entry)
             self.after_change()
-            self.flash_hint("立ち絵を登録しました。次からは「🧍 キャラ」で選ぶだけで使えます")
+            self.flash_hint("立ち絵を登録しました。次からは「🧍 キャラ」の横の「＋」で選ぶだけで使えます")
 
     def on_cast_credit(self):
         c = self.cur()
@@ -1979,7 +2013,7 @@ class MainWindow(QMainWindow):
             self.engine.seek(v.start)
             self.engine.play()
         else:
-            self.flash_hint("このキャラの声がまだありません。「📜 台本から声」で作ると口パクを確認できます")
+            self.flash_hint("このキャラの声がまだありません。声の「＋」→「📜 台本から声を作る」で作ると口パクを確認できます")
 
     # ================================================================
     # 台本から声（VOICEVOX）
@@ -2056,7 +2090,7 @@ class MainWindow(QMainWindow):
         if r.get("error"):
             msg += f"\n（途中で止まりました：{r['error']}）"
         if any(not c.path for c in P.casts):
-            msg += "\n\n立ち絵がまだのキャラは、下の「🧍 キャラ」の行をクリックして絵を選べます。"
+            msg += "\n\n立ち絵がまだのキャラは、タイムラインの「🧍 キャラ」の行をクリックして絵を選べます。"
         QMessageBox.information(self, APP_NAME, msg)
 
     # ================================================================
@@ -2094,10 +2128,10 @@ class MainWindow(QMainWindow):
         sounds = self.builtin_sounds()
         menu = QMenu(self)
         for name, path in sounds.items():
-            menu.addAction(f"🔊 {name}", lambda p=path: self._add_sound_file(p))
+            menu.addAction(f"🔊 {name}", lambda *_, p=path: self._add_sound_file(p))
         menu.addSeparator()
-        menu.addAction("📁 自分のファイルから選ぶ…", self._add_sound_pick)
-        menu.exec(self.ov_btn.mapToGlobal(self.ov_btn.rect().bottomLeft()))
+        menu.addAction("📁 自分のファイルから選ぶ…", lambda *_: self._add_sound_pick())
+        menu.exec(QCursor.pos())
 
     def _add_sound_pick(self):
         path, _ = QFileDialog.getOpenFileName(self, "効果音を選ぶ", self._last_dir("se"), AUDIO_FILTER)
@@ -2622,7 +2656,7 @@ class MainWindow(QMainWindow):
             self.proj.bgm.path = d.result_entry["path"]
             self.proj.bgm.credit = credit_for(self.proj.bgm.path)
             self.after_change()
-            self.flash_hint("BGM を登録しました。次からは「♪ BGM」で選ぶだけで使えます")
+            self.flash_hint("BGM を登録しました。次からは「♪ BGM」の横の「＋」で選ぶだけで使えます")
 
     def start_download_watch(self):
         """サイトを開いたら、ダウンロードフォルダに新しい曲が入るのを 30 分だけ見る"""
