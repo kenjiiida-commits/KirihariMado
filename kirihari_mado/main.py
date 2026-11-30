@@ -14,7 +14,7 @@ from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter, QCursor
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QMenu, QColorDialog, QComboBox, QDoubleSpinBox,
-    QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+    QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QToolBar, QToolButton, QVBoxLayout,
     QWidget,
@@ -220,6 +220,80 @@ class BgRemoveDialog(QDialog):
         self.after.setPixmap(QPixmap.fromImage(canvas))
 
 
+
+class WrapBar(QWidget):
+    """上のボタンの列。窓がせまいときは、右半分（作る→書き出す→投稿）を 2 段目に下ろす。
+    （ツールバーの「»」で出る 2 段目は、マウスが外に出ると閉じてしまうので使わない）"""
+
+    def __init__(self):
+        super().__init__()
+        self.groups = [QWidget(), QWidget()]
+        self.lays = []
+        for g in self.groups:
+            h = QHBoxLayout(g)
+            h.setContentsMargins(0, 0, 0, 0)
+            h.setSpacing(2)
+            self.lays.append(h)
+        self.cur = self.lays[0]
+        self.grid = QGridLayout(self)
+        self.grid.setContentsMargins(2, 2, 2, 2)
+        self.grid.setHorizontalSpacing(8)
+        self.grid.setVerticalSpacing(4)
+        self.two = None
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        self._place(False)
+
+    def begin_right(self):
+        self.cur = self.lays[1]
+
+    def addWidget(self, w):
+        self.cur.addWidget(w)
+        return w
+
+    def addAction(self, a):
+        b = QToolButton()
+        b.setDefaultAction(a)
+        b.setAutoRaise(True)
+        b.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.cur.addWidget(b)
+        return b
+
+    def addSeparator(self):
+        f = QFrame()
+        f.setFrameShape(QFrame.Shape.VLine)
+        f.setStyleSheet("color:#c8c8c8;")
+        self.cur.addWidget(f)
+
+    def _place(self, two):
+        if two == self.two:
+            return
+        self.two = two
+        for g in self.groups:
+            self.grid.removeWidget(g)
+        for c in range(3):
+            self.grid.setColumnStretch(c, 0)
+        if two:
+            self.grid.addWidget(self.groups[0], 0, 0, Qt.AlignmentFlag.AlignLeft)
+            self.grid.addWidget(self.groups[1], 1, 0, Qt.AlignmentFlag.AlignRight)
+            self.grid.setColumnStretch(0, 1)
+        else:
+            self.grid.addWidget(self.groups[0], 0, 0, Qt.AlignmentFlag.AlignLeft)
+            self.grid.addWidget(self.groups[1], 0, 2, Qt.AlignmentFlag.AlignRight)
+            self.grid.setColumnStretch(1, 1)
+        self.updateGeometry()
+
+    def _need(self):
+        return self.groups[0].sizeHint().width() + self.groups[1].sizeHint().width() + 24
+
+    def minimumSizeHint(self):
+        sz = super().minimumSizeHint()
+        sz.setWidth(max(g.sizeHint().width() for g in self.groups) + 8)
+        return sz
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._place(e.size().width() < self._need())
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -416,9 +490,12 @@ class MainWindow(QMainWindow):
     # 画面づくり
     # ================================================================
     def _build_toolbar(self):
-        tb = QToolBar("メイン")
-        tb.setMovable(False)
-        self.addToolBar(tb)
+        holder = QToolBar("メイン")
+        holder.setMovable(False)
+        self.addToolBar(holder)
+        tb = WrapBar()
+        holder.addWidget(tb)
+        self.topbar = tb
 
         def act(text, slot, tip=""):
             a = QAction(text, self)
@@ -481,9 +558,7 @@ class MainWindow(QMainWindow):
         self.res_combo.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.res_combo.currentTextChanged.connect(self.on_resolution)
         tb.addWidget(self.res_combo)
-        spacer = QWidget()
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        tb.addWidget(spacer)
+        tb.begin_right()     # ここから右（窓がせまいときは 2 段目にまわる）
 
         # ① 作る
         step("① 作る")
