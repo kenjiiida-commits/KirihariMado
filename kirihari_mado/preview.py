@@ -80,9 +80,13 @@ class MediaSlot(QObject):
 
 class PreviewView(QGraphicsView):
     files_dropped = Signal(list)
+    item_pressed = Signal(object)            # 立ち絵などをつかんだ（その物）
+    item_moved = Signal(object, float, float)  # 動かし終わった（物, 横の移動 px, 縦の移動 px）
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        self._drag = None
+        self.setMouseTracking(True)
         self.scene_ = QGraphicsScene(self)
         self.setScene(self.scene_)
         self.setBackgroundBrush(QBrush(QColor("#0c0c0d")))
@@ -139,12 +143,82 @@ class PreviewView(QGraphicsView):
             pool.append(it)
         for k, it in enumerate(pool):
             if k < len(items):
-                pm, x, y = items[k]
+                pm, x, y = items[k][:3]
+                obj = items[k][3] if len(items[k]) > 3 else None
+                if self._drag and self._drag["item"] is it and self._drag["obj"] is obj:
+                    x += self._drag["dx"]       # つかんで動かしている最中
+                    y += self._drag["dy"]
+                it.setData(0, obj)
                 it.setPixmap(pm)
                 it.setPos(x, y)
                 it.show()
             else:
+                it.setData(0, None)
                 it.hide()
+
+    # ---- 立ち絵・画像・テロップをつかんで動かす ----
+    def _pick(self, pos):
+        sp = self.mapToScene(pos)
+        best = None
+        for name in ("telop", "overlay", "chara"):
+            for it in self.pools.get(name, []):
+                if not it.isVisible() or it.data(0) is None:
+                    continue
+                lp = it.mapFromScene(sp)
+                pm = it.pixmap()
+                if not it.boundingRect().contains(lp):
+                    continue
+                # 透明な所はつかめない（立ち絵のすき間で下の物をつかめるように）
+                img = self._alpha_img(pm)
+                ix, iy = int(lp.x()), int(lp.y())
+                if 0 <= ix < img.width() and 0 <= iy < img.height() and img.pixelColor(ix, iy).alpha() < 20 \
+                        and name != "telop":
+                    continue
+                if best is None or it.zValue() > best.zValue():
+                    best = it
+        return best
+
+    def _alpha_img(self, pm):
+        c = getattr(self, "_aimg", None)
+        if c is None or c[0] != pm.cacheKey():
+            self._aimg = c = (pm.cacheKey(), pm.toImage())
+        return c[1]
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.MouseButton.LeftButton:
+            it = self._pick(e.position().toPoint())
+            if it is not None:
+                self._drag = {"item": it, "obj": it.data(0), "start": self.mapToScene(e.position().toPoint()),
+                              "base": it.pos(), "dx": 0.0, "dy": 0.0}
+                self.item_pressed.emit(it.data(0))
+                self.viewport().setCursor(Qt.CursorShape.ClosedHandCursor)
+                e.accept()
+                return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        d = self._drag
+        if d is not None:
+            sp = self.mapToScene(e.position().toPoint())
+            d["dx"] = sp.x() - d["start"].x()
+            d["dy"] = sp.y() - d["start"].y()
+            d["item"].setPos(d["base"].x() + d["dx"], d["base"].y() + d["dy"])
+            e.accept()
+            return
+        over = self._pick(e.position().toPoint()) is not None
+        self.viewport().setCursor(Qt.CursorShape.OpenHandCursor if over else Qt.CursorShape.ArrowCursor)
+        super().mouseMoveEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        d = self._drag
+        if d is not None and e.button() == Qt.MouseButton.LeftButton:
+            self._drag = None
+            self.viewport().setCursor(Qt.CursorShape.OpenHandCursor)
+            if abs(d["dx"]) > 1 or abs(d["dy"]) > 1:
+                self.item_moved.emit(d["obj"], d["dx"], d["dy"])
+            e.accept()
+            return
+        super().mouseReleaseEvent(e)
 
     # ドラッグ＆ドロップ
     def dragEnterEvent(self, e):
@@ -165,6 +239,7 @@ class Engine(QObject):
 
     def __init__(self, view: PreviewView, parent=None, cache=None):
         super().__init__(parent)
+        self.proxy = None           # 重い動画の軽いコピー（ProxyMaker）
         self.view = view
         self.cache = cache
         self._chara_cache = {}
@@ -271,7 +346,7 @@ class Engine(QObject):
 
     def _telop(self, tp):
         W, H = self.view.W, self.view.H
-        key = (tp.text, tp.size, tp.color, tp.outline, tp.box, tp.position, W, H)
+        key = (tp.text, tp.size, tp.color, tp.outline, tp.box, tp.position, tp.dx, tp.dy, W, H)
         v = self._telop_cache.get(key)
         if v is None:
             img, x, y = telop_image(tp, W, H)
@@ -379,7 +454,8 @@ class Engine(QObject):
                 self.view.image.hide()
                 self.view.video.show()
                 self.vslot.set_volume(c.volume if c.has_audio else 0.0)
-                self.vslot.sync(c.path, c.in_s + max(0.0, local), play and not beyond)
+                src = self.proxy.get(c.path) if self.proxy is not None else c.path
+                self.vslot.sync(src, c.in_s + max(0.0, local), play and not beyond)
 
         # ズーム
         z, zx, zy = 1.0, 0.5, 0.5
@@ -418,7 +494,7 @@ class Engine(QObject):
                 dy = -max(2, int(H * 0.015))
             mx = int(W * 0.02)
             x = {"left": mx, "center": (W - pm.width()) // 2}.get(ch.position, W - pm.width() - mx) + int(W * ch.dx)
-            charas.append((pm, x, H - pm.height() + dy + int(H * ch.dy)))
+            charas.append((pm, x, H - pm.height() + dy + int(H * ch.dy), ch))
         self.view.show_pool("chara", charas, 5)
 
         # 重ねる画像
@@ -427,11 +503,11 @@ class Engine(QObject):
             if o.kind == "image" and o.start <= t < o.end and o.path:
                 pm = self._overlay_pm(o.path, o.scale)
                 if not pm.isNull():
-                    ims.append((pm, int(o.x * W - pm.width() / 2), int(o.y * H - pm.height() / 2)))
+                    ims.append((pm, int(o.x * W - pm.width() / 2), int(o.y * H - pm.height() / 2), o))
         self.view.show_pool("overlay", ims, 7)
 
         # テロップ
-        self.view.show_pool("telop", [self._telop(tp) for tp in P.telops
+        self.view.show_pool("telop", [self._telop(tp) + (tp,) for tp in P.telops
                                       if tp.start <= t < tp.end and tp.text.strip()], 10)
 
         # 声（重なっていれば 2 つまで）

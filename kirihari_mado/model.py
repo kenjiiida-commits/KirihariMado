@@ -54,6 +54,8 @@ class Telop:
     color: str = "#ffffff"
     outline: str = "#000000"
     box: bool = False            # 半透明の帯を敷く
+    dx: float = 0.0              # 左右にずらす（画面の幅に対する割合。＋で右）
+    dy: float = 0.0              # 上下にずらす（画面の高さに対する割合。＋で下）
     voice_uid: str = ""          # 声とつながっている場合、その声の uid
     uid: str = field(default_factory=new_uid)
 
@@ -176,6 +178,7 @@ class Project:
     height: int = 1080
     fps: int = 30
     script: str = ""             # 台本（声を作ったときの文章）
+    post: dict = field(default_factory=dict)   # 投稿の準備（タイトル・紹介するもの・リンクなど）
 
     # ---- 長さの計算 ----
     def clip_offset(self, index: int) -> float:
@@ -249,6 +252,7 @@ class Project:
             "chapters": [asdict(c) for c in self.chapters],
             "script": self.script,
             "thumb": asdict(self.thumb),
+            "post": dict(self.post),
         }
 
     @classmethod
@@ -270,6 +274,7 @@ class Project:
         p.chapters = [Chapter(**c) for c in d.get("chapters", [])]
         p.script = d.get("script", "")
         p.thumb = Thumb(**d.get("thumb", {}))
+        p.post = dict(d.get("post") or {}) if isinstance(d.get("post"), dict) else {}
         return p
 
     def save(self, path: str):

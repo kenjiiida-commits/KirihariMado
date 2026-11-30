@@ -55,6 +55,8 @@ def speakers():
 
 
 def synthesize(text, style_id, speed=1.0, pitch=0.0, intonation=1.0):
+    from .yomi import apply as yomi_apply
+    text = yomi_apply(text)      # 読み方の辞書で直してから読む
     q = json.loads(_post(f"/audio_query?text={urllib.parse.quote(text)}&speaker={style_id}"))
     q["speedScale"] = speed
     q["pitchScale"] = pitch
@@ -195,6 +197,9 @@ class ScriptDialog(QDialog):
         g0l.addWidget(self.status, 1)
         g0l.addWidget(rc)
         right.addWidget(g0)
+        yb = QPushButton("📖 読み方の辞書（読み間違いを直す）")
+        yb.clicked.connect(lambda *_: self.open_yomi())
+        right.addWidget(yb)
 
         g1 = QGroupBox("話す人と声")
         self.cast_box = QGridLayout(g1)
@@ -258,6 +263,10 @@ class ScriptDialog(QDialog):
         QTimer.singleShot(50, self.connect_engine)
 
     # ---- VOICEVOX ----
+    def open_yomi(self):
+        from .yomi import YomiDialog
+        YomiDialog(self).exec()
+
     def connect_engine(self):
         try:
             self.styles = speakers()

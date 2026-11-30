@@ -83,6 +83,8 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   立ち絵の置き場所は `position`（"left" / "right" / "center"）、`size`（画面の高さに対する割合、例 0.6）、
   `dx`・`dy`（画面の幅・高さに対する割合でずらす。dx は＋で右、dy は＋で下。例 dy: 0.15 で少し下げる）。
   画面録画の大事なところ（左のメニューなど）に立ち絵がかぶらないようにすると見やすい。
+- `post` … 投稿の準備に入れておく内容（省略可）。`subject`（紹介するもの）、`catch`（一言でいうと）、
+  `url`（ダウンロード先）、`hashtags`（空白区切り）。いちばん上の `title` は動画のタイトルの案として入る。
 - `line_telop` … セリフのテロップの見た目（省略可）。`position`（"top" / "center" / "bottom"）、`size`（標準 64）、
   `box`（true で半透明の帯を敷く）。録画の下に字幕などが入っているときは `"position": "top"` にするとぶつからない。
 - `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
@@ -444,6 +446,13 @@ class PlanBuilder(QObject):
             win.push_undo()
             P.clips, P.voices, P.telops, P.chapters, P.overlays = [], [], [], [], []
             P.script = script_text(plan)
+            # 投稿の準備（タイトル・紹介するもの・ダウンロード先）
+            if isinstance(plan.get("title"), str) and plan["title"].strip():
+                P.post["title"] = plan["title"].strip()
+            if isinstance(plan.get("post"), dict):
+                for k in ("subject", "catch", "url", "hashtags", "title"):
+                    if isinstance(plan["post"].get(k), str):
+                        P.post[k] = plan["post"][k]
             if str(plan.get("video_size", "横長")).startswith("縦"):
                 P.width, P.height = 1080, 1920
             elif plan.get("video_size"):
@@ -639,6 +648,9 @@ class PlanBuilder(QObject):
                     P.bgm.duck = True
                 else:
                     missing.append(bg["file"])
+            elif not P.bgm.path and win._template_on():     # 指示に BGM がなければ、いつもの BGM
+                from . import template
+                template.apply_bgm(P, template.load())
             P.telops.sort(key=lambda x: x.start)
             P.overlays.sort(key=lambda x: x.start)
         finally:

@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QMenu, QColorDialog, QComboBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMessageBox, QPlainTextEdit, QProgressDialog, QPushButton, QScrollArea,
-    QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QToolBar, QVBoxLayout,
+    QSizePolicy, QSlider, QSpinBox, QSplitter, QStackedWidget, QToolBar, QToolButton, QVBoxLayout,
     QWidget,
 )
 
@@ -241,8 +241,17 @@ class MainWindow(QMainWindow):
         # ---- プレビュー ----
         self.view = PreviewView()
         self.view.files_dropped.connect(lambda f: self.add_files(f, "", None))
+        self.view.item_pressed.connect(self.on_preview_pressed)
+        self.view.item_moved.connect(self.on_preview_moved)
         self.cache = MediaCache(self.workdir, self)
         self.engine = Engine(self.view, self, cache=self.cache)
+        from .proxy import ProxyMaker
+        self.proxy = ProxyMaker(self)
+        self.engine.proxy = self.proxy
+        self.proxy.started.connect(lambda src: self.flash_hint(
+            f"「{os.path.basename(src)}」は重い動画なので、プレビュー用の軽いコピーを作っています"
+            "（書き出しは元の画質のままです）"))
+        self.proxy.ready.connect(self._proxy_ready)
         self.engine.tick.connect(self.on_tick)
         self.engine.playing_changed.connect(self.on_playing)
 
@@ -329,6 +338,10 @@ class MainWindow(QMainWindow):
         ov_menu.addAction("🔊 効果音を入れる", self.add_sound)
         ov_menu.addAction("🖼 画像を重ねる", self.add_overlay_image)
         ov_menu.addAction("🔍 ズームを入れる", self.add_zoom)
+        ov_menu.addSeparator()
+        ov_menu.addAction("🎞 最後に入れる映像を付ける", lambda *_: self.add_outro())
+        ov_menu.addAction("🎞 最後に入れる映像を登録する…", lambda *_: self.register_outro())
+        ov_menu.addAction("🎬 終わりの画面（エンド画面）を付ける", lambda *_: self.add_end_screen())
         self.ov_btn.setMenu(ov_menu)
         tools.addWidget(self.ov_btn)
         tools.addWidget(small_button("🧍 キャラ", self.add_cast, "話す人（立ち絵・テロップの色）を追加"))
@@ -407,6 +420,25 @@ class MainWindow(QMainWindow):
         act("新規", self.new_project)
         act("開く", self.open_project)
         act("保存", self.save, "保存（Ctrl+S）")
+        tpl = QToolButton()
+        tpl.setText("⭐ いつもの設定")
+        tpl.setToolTip("キャラの場所・大きさ、BGM、テロップの見た目を覚えておき、次の動画で使う")
+        tpl.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        tpl.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        tm = QMenu(tpl)
+        a = tm.addAction("💾 今の設定を「いつもの設定」として保存")
+        a.triggered.connect(lambda *_: self.save_template())
+        a = tm.addAction("⭐ 「いつもの設定」を今の動画に当てはめる")
+        a.triggered.connect(lambda *_: self.apply_template())
+        tm.addSeparator()
+        self.act_tpl_auto = tm.addAction("新しく作るときや、編集指示・台本で使う")
+        self.act_tpl_auto.setCheckable(True)
+        self.act_tpl_auto.setChecked(self.settings.value("template/auto", True, type=bool))
+        self.act_tpl_auto.toggled.connect(lambda on: self.settings.setValue("template/auto", bool(on)))
+        a = tm.addAction("中身を見る")
+        a.triggered.connect(lambda *_: self.show_template())
+        tpl.setMenu(tm)
+        tb.addWidget(tpl)
         tb.addSeparator()
         self.undo_act = act("↶ 元に戻す", self.undo, "元に戻す（Ctrl+Z）")
         self.redo_act = act("↷ やり直す", self.redo, "やり直す（Ctrl+Shift+Z）")
@@ -471,6 +503,27 @@ class MainWindow(QMainWindow):
         ex.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         ex.clicked.connect(lambda *_: self.export())
         tb.addWidget(ex)
+        exm = QToolButton()
+        exm.setText("⚙")
+        exm.setToolTip("書き出しの設定")
+        exm.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        exm.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        m = QMenu(exm)
+        self.act_gpu = m.addAction("🚀 グラフィック機能で速く書き出す（使えるときだけ）")
+        self.act_gpu.setCheckable(True)
+        self.act_gpu.setChecked(self.settings.value("export/gpu", True, type=bool))
+        self.act_gpu.toggled.connect(lambda on: self._set_gpu(on))
+        self.act_check = m.addAction("📋 書き出す前におさらいチェックをする")
+        self.act_check.setCheckable(True)
+        self.act_check.setChecked(self.settings.value("export/check", True, type=bool))
+        self.act_check.toggled.connect(lambda on: self.settings.setValue("export/check", bool(on)))
+        m.addSeparator()
+        a = m.addAction("📋 今すぐおさらいチェック")
+        a.triggered.connect(lambda *_: self.review_check(manual=True))
+        a = m.addAction("🚀 グラフィック機能が使えるか調べる")
+        a.triggered.connect(lambda *_: self.test_gpu())
+        exm.setMenu(m)
+        tb.addWidget(exm)
 
     def _shortcuts(self):
         def sc(key, slot):
@@ -629,7 +682,12 @@ class MainWindow(QMainWindow):
         l.addWidget(big_button("▶ ここから再生", self.play_from_selected))
         self.voice_mk_telop = big_button("💬 この声のテロップを作る", self.make_voice_telop)
         l.addWidget(self.voice_mk_telop)
+        l.addWidget(small_button("🔄 この声を作り直す（セリフや読み方を直したあと）", self.remake_voice))
         l.addWidget(big_button("🗑 この声を消す（テロップも）", self.delete_selected))
+        yr = QHBoxLayout()
+        yr.addWidget(small_button("📖 読み方の辞書", self.open_yomi))
+        yr.addWidget(small_button("🔄 全部の声を作り直す", self.remake_all_voices))
+        l.addLayout(yr)
         g = QGroupBox("全部の声")
         gl = QHBoxLayout(g)
         self.voice_gap = time_spin(10)
@@ -683,6 +741,12 @@ class MainWindow(QMainWindow):
         f.addRow("文字の色", cr)
         f.addRow("", self.tp_box)
         l.addLayout(f)
+        tip = QLabel("プレビューの文字をつかんで、好きな場所へ動かせます。"
+                     "セリフのテロップは全部いっしょに動きます（1つだけ動かすときは Shift を押しながら）。")
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color:#9aa0a8;")
+        l.addWidget(tip)
+        l.addWidget(small_button("ドラッグでずらした分を元に戻す", self.reset_telop_shift))
         l.addWidget(big_button("🎨 この見た目を全部のテロップに", self.apply_style_all))
         l.addWidget(big_button("🗑 このテロップを消す", self.delete_selected))
         l.addStretch()
@@ -782,7 +846,7 @@ class MainWindow(QMainWindow):
         se.addWidget(self.ch_sens, 1)
         se.addWidget(self.ch_sens_label)
         self.ch_dx = QSlider(Qt.Orientation.Horizontal)
-        self.ch_dx.setRange(-50, 50)
+        self.ch_dx.setRange(-90, 90)
         self.ch_dx_label = QLabel()
         rx = QHBoxLayout()
         rx.addWidget(QLabel("←"))
@@ -790,7 +854,7 @@ class MainWindow(QMainWindow):
         rx.addWidget(QLabel("→"))
         rx.addWidget(self.ch_dx_label)
         self.ch_dy = QSlider(Qt.Orientation.Horizontal)
-        self.ch_dy.setRange(-40, 60)
+        self.ch_dy.setRange(-60, 80)
         self.ch_dy_label = QLabel()
         ry = QHBoxLayout()
         ry.addWidget(QLabel("↑"))
@@ -945,6 +1009,9 @@ class MainWindow(QMainWindow):
         if mark:
             self.dirty = True
         self.timeline.relayout()
+        for c in self.proj.clips:          # 重い動画は先に軽いコピーを作り始める
+            if c.kind == "video":
+                self.proxy.get(c.path)
         self.engine.refresh()
         self.total_label.setText(f"全体 {fmt_time(self.proj.total_length())}")
         self.on_tick(self.engine.t)
@@ -1267,8 +1334,16 @@ class MainWindow(QMainWindow):
     def _telop_style(self):
         # セリフのテロップの見た目は、前のセリフのテロップに合わせる（見出しなどの文字はまねしない）
         said = [t for t in self.proj.telops if t.voice_uid]
-        tmpl = said[-1] if said else (self.proj.telops[-1] if self.proj.telops else Telop(box=False, size=60))
-        return dict(position=tmpl.position, size=tmpl.size, color=tmpl.color, outline=tmpl.outline, box=tmpl.box)
+        tmpl = said[-1] if said else None
+        if tmpl is None and self._template_on():     # 最初のセリフは「いつもの設定」の見た目に
+            from . import template
+            ts = (template.load() or {}).get("telop")
+            if ts:
+                tmpl = Telop(**{k: ts[k] for k in template.TELOP_KEYS if k in ts})
+        if tmpl is None:
+            tmpl = self.proj.telops[-1] if self.proj.telops else Telop(box=False, size=60)
+        return dict(position=tmpl.position, size=tmpl.size, color=tmpl.color, outline=tmpl.outline, box=tmpl.box,
+                    dx=tmpl.dx, dy=tmpl.dy)
 
     def _telop_for_voice(self, v):
         st = self._telop_style()
@@ -1383,7 +1458,272 @@ class MainWindow(QMainWindow):
             e = find_by_chara(name)
             if e:
                 self._apply_entry(c, e)
+        if self._template_on():   # いつもの設定に同じキャラがいれば、場所・大きさ・色などをそろえる
+            from . import template
+            look = template.cast_look(template.load(), name)
+            if look:
+                template.apply_cast(c, look)
         return c
+
+    # ---- 最後に入れる映像（毎回同じしめくくりの映像） ----
+    def _outro(self):
+        """登録した「最後に入れる映像」→ {"path", "in_s", "out_s"} か None"""
+        p = self.settings.value("outro/path", "")
+        if not p:
+            return None
+        return {"path": p, "in_s": float(self.settings.value("outro/in", 0.0)),
+                "out_s": float(self.settings.value("outro/out", 0.0))}
+
+    def _is_outro(self, c, o=None):
+        o = o or self._outro()
+        return bool(o) and c.path == o["path"] and abs(c.in_s - o["in_s"]) < 0.05
+
+    def register_outro(self):
+        """最後に入れる映像を決める（ファイルから選ぶか、いま選んでいる映像の切り出した部分）"""
+        cur = self.cur()
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        o = self._outro()
+        now = f"\n\nいまの登録：{os.path.basename(o['path'])}" if o else ""
+        box.setText("動画の一番最後に毎回入れる映像（しめくくりの映像）を登録します。" + now)
+        b_file = box.addButton("ファイルから選ぶ", QMessageBox.ButtonRole.ActionRole)
+        b_cur = None
+        if isinstance(cur, Clip):
+            b_cur = box.addButton("いま選んでいる映像（切った長さのまま）", QMessageBox.ButtonRole.ActionRole)
+        b_del = box.addButton("登録を消す", QMessageBox.ButtonRole.DestructiveRole) if o else None
+        box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        btn = box.clickedButton()
+        st = self.settings
+        if btn is b_file:
+            f, _ = QFileDialog.getOpenFileName(self, "最後に入れる映像を選ぶ", self._last_dir("clip"), VIDEO_FILTER)
+            if not f:
+                return False
+            if ext(f) in IMAGE_EXT:
+                st.setValue("outro/path", f)
+                st.setValue("outro/in", 0.0)
+                st.setValue("outro/out", 5.0)
+            else:
+                info = probe(f)
+                if not info["has_video"] or info["duration"] <= 0:
+                    QMessageBox.warning(self, APP_NAME, "この映像は読み込めませんでした。")
+                    return False
+                st.setValue("outro/path", f)
+                st.setValue("outro/in", 0.0)
+                st.setValue("outro/out", info["duration"])
+        elif b_cur is not None and btn is b_cur:
+            st.setValue("outro/path", cur.path)
+            st.setValue("outro/in", cur.in_s)
+            st.setValue("outro/out", cur.out_s)
+        elif b_del is not None and btn is b_del:
+            st.remove("outro/path")
+            self.flash_hint("最後に入れる映像の登録を消しました")
+            return False
+        else:
+            return False
+        o = self._outro()
+        self.flash_hint(f"「{os.path.basename(o['path'])}」を最後に入れる映像にしました"
+                        f"（{fmt_time(o['out_s'] - o['in_s'])}）。「✨ 重ね ▾」→「🎞 最後に入れる映像を付ける」で付けられます")
+        return True
+
+    def _hold_for_voices(self, P):
+        """声が映像より長いとき、最後の絵で止めてすき間をうめる"""
+        gap = P.total_length() - P.video_length()
+        if gap <= 0.05 or not P.clips:
+            return
+        from .auto import last_frame
+        from .endscreen import END_DIR
+        c = P.clips[-1]
+        os.makedirs(END_DIR, exist_ok=True)
+        png = os.path.join(END_DIR, f"hold_{time.strftime('%Y%m%d_%H%M%S')}_{len(P.clips)}.png")
+        if c.kind == "image":
+            png = c.path
+        elif not last_frame(c.path, max(0.0, c.out_s - 0.1), png):
+            return
+        P.clips.append(Clip(png, kind="image", in_s=0, out_s=round(gap, 3)))
+
+    def add_outro(self, quiet=False):
+        o = self._outro()
+        if o is None:
+            if not self.register_outro():
+                return
+            o = self._outro()
+        if not os.path.exists(o["path"]):
+            QMessageBox.warning(self, APP_NAME, f"登録した映像が見つかりません：\n{o['path']}\n\n"
+                                "「🎞 最後に入れる映像を登録する」で選び直してください。")
+            return
+        P = self.proj
+        self.push_undo()
+        # もう付いていたら付け直す（二重にならないように）
+        while P.clips and self._is_outro(P.clips[-1], o):
+            P.clips.pop()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._hold_for_voices(P)
+            if ext(o["path"]) in IMAGE_EXT:
+                clip = Clip(o["path"], kind="image", in_s=0, out_s=max(0.5, o["out_s"]))
+            else:
+                info = probe(o["path"])
+                end = o["out_s"] if o["out_s"] > o["in_s"] else info["duration"]
+                clip = Clip(o["path"], kind="video", in_s=o["in_s"], out_s=min(end, info["duration"]),
+                            src_duration=info["duration"], has_audio=info["has_audio"])
+        finally:
+            QApplication.restoreOverrideCursor()
+        P.clips.append(clip)
+        self.select("clip", len(P.clips) - 1)
+        self.after_change()
+        self.engine.seek(P.clip_offset(len(P.clips) - 1) + 0.05)
+        if not quiet:
+            self.flash_hint("最後に入れる映像を付けました")
+
+    # ---- 終わりの画面 ----
+    def add_end_screen(self):
+        from .endscreen import END_DIR, EndDialog, last_scene_image, make_image
+        P = self.proj
+        if not (P.clips or P.voices):
+            QMessageBox.information(self, APP_NAME, "先に動画や声を入れてから付けてください。")
+            return
+        d = EndDialog(self)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.push_undo()
+        # 前に付けた終わりの画面があれば、付け直す
+        old = [i for i, c in enumerate(P.clips) if os.path.basename(c.path).startswith("end_")
+               and c.path.startswith(END_DIR)]
+        last = len(P.clips) - 1
+        if last >= 0 and self._is_outro(P.clips[last]):
+            last -= 1
+        if old and old[-1] == last:
+            t_old = P.clip_offset(old[-1])
+            P.clips.pop(old[-1])
+            ends = [v for v in P.voices if v.start >= t_old - 0.01 and os.path.basename(v.path).startswith("end_")]
+            for v in ends:
+                P.voices.remove(v)
+                P.telops = [t for t in P.telops if t.voice_uid != v.uid]
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            bg = last_scene_image(P, self.workdir) if d.bg.currentIndex() == 0 else None
+            W, H = P.width, P.height
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            # 声が映像より長いときは、最後の絵で止めてから終わりの画面にする
+            gap = P.total_length() - P.video_length()
+            if gap > 0.05 and bg is not None and not bg.isNull():
+                hold = os.path.join(END_DIR, f"hold_{stamp}.png")
+                os.makedirs(END_DIR, exist_ok=True)
+                bg.scaled(W, H, Qt.AspectRatioMode.KeepAspectRatio,
+                          Qt.TransformationMode.SmoothTransformation).save(hold)
+                P.clips.append(Clip(hold, kind="image", in_s=0, out_s=round(gap, 3)))
+            png = make_image(W, H, bg, d.title.text().strip() or "見てくれてありがとう！",
+                             os.path.join(END_DIR, f"end_{stamp}.png"))
+            t0 = P.video_length()
+            P.clips.append(Clip(png, kind="image", in_s=0, out_s=float(d.length.value())))
+            # 最後に入れる映像が付いていたら、それはいちばん最後のままにする
+            if len(P.clips) >= 2 and self._is_outro(P.clips[-2]):
+                end_clip = P.clips.pop()
+                outro = P.clips.pop()
+                t0 = P.video_length()
+                P.clips += [end_clip, outro]
+            err = ""
+            if d.say.isChecked() and d.line.text().strip() and P.casts:
+                cast = P.casts[min(d.who.currentIndex(), len(P.casts) - 1)]
+                if cast.style_id < 0:
+                    err = f"{cast.name} の VOICEVOX の声が決まっていないので、セリフは付けませんでした。"
+                else:
+                    from .busy import call
+                    from .voicevox import synthesize, wav_length
+                    try:
+                        wav = call(synthesize, d.line.text().strip(), cast.style_id,
+                                   float(self.settings.value("script/speed", 1.1)))
+                        vd = self.voice_dir()
+                        os.makedirs(vd, exist_ok=True)
+                        vp = os.path.join(vd, f"end_{stamp}.wav")
+                        with open(vp, "wb") as f:
+                            f.write(wav)
+                        v = Voice(vp, start=round(t0 + 0.6, 2), length=wav_length(vp) or 2.0,
+                                  text=d.line.text().strip(), cast=cast.name)
+                        P.voices.append(v)
+                        self._telop_for_voice(v)
+                    except Exception as e:  # noqa: BLE001
+                        err = f"VOICEVOX につながらなかったので、セリフは付けませんでした。\n{e}"
+        finally:
+            QApplication.restoreOverrideCursor()
+        P.telops.sort(key=lambda x: x.start)
+        self.after_change()
+        self.engine.seek(t0 + 0.5)
+        if err:
+            QMessageBox.information(self, APP_NAME, err)
+        self.flash_hint("終わりの画面を付けました。YouTube Studio の「終了画面」で、枠に合わせて動画と登録ボタンを置いてください")
+
+    # ---- いつもの設定 ----
+    def _template_on(self):
+        from . import template
+        return template.exists() and self.settings.value("template/auto", True, type=bool)
+
+    def show_template(self):
+        from . import template
+        QMessageBox.information(self, APP_NAME, "⭐ いつもの設定\n\n" + template.summary(template.load()))
+
+    def save_template(self):
+        from . import template
+        if not (self.proj.casts or self.proj.bgm.path or self.proj.telops):
+            QMessageBox.information(self, APP_NAME, "キャラ・BGM・テロップを入れてから保存してください。")
+            return
+        d = template.make(self.proj)
+        if QMessageBox.question(self, APP_NAME, "今の動画の、次の設定を「いつもの設定」として覚えます。\n\n"
+                                + template.summary(d) + "\n\nよろしいですか？") != QMessageBox.StandardButton.Yes:
+            return
+        try:
+            template.save(self.proj)
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"保存できませんでした：{e}")
+            return
+        self.act_tpl_auto.setChecked(True)
+        self.flash_hint("「いつもの設定」を保存しました。次の動画から自動で使います")
+
+    def apply_template(self, quiet=False):
+        """いつもの設定を今の動画に当てはめる"""
+        from . import template
+        d = template.load()
+        if not d:
+            if not quiet:
+                QMessageBox.information(self, APP_NAME, "まだ「いつもの設定」を保存していません。\n"
+                                        "気に入った動画で「⭐ いつもの設定」→「今の設定を保存」を押してください。")
+            return
+        if not quiet:
+            self.push_undo()
+        P = self.proj
+        if not quiet or not (P.clips or P.voices):
+            for name, (w, h) in RESOLUTIONS.items():
+                if (w, h) == (d.get("width"), d.get("height")):
+                    P.width, P.height = w, h
+                    self._loading = True
+                    self.res_combo.setCurrentText(name)
+                    self._loading = False
+                    self.engine.set_resolution(w, h)
+        for c in P.casts:
+            look = template.cast_look(d, c.name)
+            if look:
+                template.apply_cast(c, look)
+        if not P.casts and d.get("casts") and quiet:
+            for look in d["casts"]:
+                c = self._new_cast(look["name"])
+                template.apply_cast(c, look)
+        ts = d.get("telop")
+        if ts:
+            for t in P.telops:
+                if t.voice_uid:
+                    for k in template.TELOP_KEYS:
+                        if k in ts:
+                            setattr(t, k, ts[k])
+            for t in P.telops:     # 話す人の色は保つ
+                c = P.cast_of_voice(next((v for v in P.voices if v.uid == t.voice_uid), None)) \
+                    if t.voice_uid else None
+                if c is not None:
+                    t.color, t.outline = c.color, c.outline
+        template.apply_bgm(P, d)
+        self.after_change(mark=not quiet)
+        if not quiet:
+            self.flash_hint("「いつもの設定」を当てはめました")
 
     @staticmethod
     def _apply_entry(c, e):
@@ -2426,6 +2766,11 @@ class MainWindow(QMainWindow):
         self.select("telop", self.proj.telops.index(n))
         self.after_change()
 
+    def _proxy_ready(self, src):
+        self.engine.refresh()
+        if not self.proxy.busy():
+            self.flash_hint("プレビュー用の軽いコピーができました。なめらかに動くようになります")
+
     def flash_hint(self, text):
         self.hint_label.setText("💡 " + text)
         self.hint_label.setStyleSheet("color:#ffd65c; padding:2px 4px;")
@@ -2514,6 +2859,104 @@ class MainWindow(QMainWindow):
             c.volume = self.clip_vol.value() / 100
         self.after_change()
 
+    # ---- 読み方の辞書・声の作り直し ----
+    def open_yomi(self):
+        from .yomi import YomiDialog
+        v = self.cur()
+        c = self.proj.cast_of_voice(v) if isinstance(v, Voice) else None
+        YomiDialog(self, c.style_id if c is not None else None).exec()
+
+    def _style_of_voice(self, v):
+        c = self.proj.cast_of_voice(v)
+        if c is not None and c.style_id >= 0:
+            return c.style_id
+        return None
+
+    def _remake(self, v, idx):
+        from .busy import call
+        from .voicevox import safe_name, synthesize, wav_length
+        sid = self._style_of_voice(v)
+        if sid is None:
+            return "話す人の VOICEVOX の声が分かりません（「台本から声」で作った声だけ作り直せます）"
+        speed = float(self.settings.value("script/speed", 1.1))
+        wav = call(synthesize, v.text, sid, speed)
+        d = self.voice_dir()
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, f"{time.strftime('%H%M%S')}_{idx:03d}_re_{safe_name(v.cast or 'voice', 10)}_"
+                               f"{safe_name(v.text)}.wav")
+        with open(path, "wb") as f:
+            f.write(wav)
+        with open(os.path.splitext(path)[0] + ".txt", "w", encoding="utf-8") as f:
+            f.write(v.text)
+        v.path = path
+        v.length = wav_length(path) or v.length
+        return ""
+
+    def remake_voice(self):
+        v = self.cur()
+        if not isinstance(v, Voice):
+            return
+        if not v.text.strip():
+            QMessageBox.information(self, APP_NAME, "セリフが空なので作り直せません。")
+            return
+        self.push_undo()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            err = self._remake(v, 1)
+        except Exception as e:  # noqa: BLE001
+            err = f"VOICEVOX につながりませんでした。起動しているか確かめてください。\n{e}"
+        finally:
+            QApplication.restoreOverrideCursor()
+        if err:
+            QMessageBox.warning(self, APP_NAME, err)
+            return
+        self._after_remake()
+        self.flash_hint("声を作り直しました")
+
+    def remake_all_voices(self):
+        vs = [v for v in self.proj.voices if v.text.strip() and self._style_of_voice(v) is not None]
+        if not vs:
+            QMessageBox.information(self, APP_NAME, "作り直せる声がありません（「台本から声」で作った声だけ作り直せます）。")
+            return
+        if QMessageBox.question(self, APP_NAME, f"{len(vs)} 個の声を、今のセリフと読み方の辞書で作り直します。"
+                                "よろしいですか？") != QMessageBox.StandardButton.Yes:
+            return
+        from PySide6.QtWidgets import QProgressDialog
+        self.push_undo()
+        prog = QProgressDialog("声を作り直しています…", "やめる", 0, len(vs), self)
+        prog.setWindowTitle(APP_NAME)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        err = ""
+        for n, v in enumerate(vs):
+            if prog.wasCanceled():
+                break
+            prog.setValue(n)
+            prog.setLabelText(f"{n + 1} / {len(vs)}：{v.text[:24]}")
+            QApplication.processEvents()
+            try:
+                err = self._remake(v, n + 1)
+            except Exception as e:  # noqa: BLE001
+                err = f"VOICEVOX につながりませんでした。起動しているか確かめてください。\n{e}"
+            if err:
+                break
+        prog.close()
+        self._after_remake()
+        if err:
+            QMessageBox.warning(self, APP_NAME, err)
+        else:
+            self.flash_hint("声を作り直しました")
+
+    def _after_remake(self):
+        self.proj.sync_linked_telops()
+        vs = sorted(self.proj.voices, key=lambda x: x.start)
+        over = any(a.end > b.start + 0.05 for a, b in zip(vs, vs[1:]))
+        self.after_change()
+        self.fill_panel()
+        if over:
+            QMessageBox.information(self, APP_NAME, "声の長さが変わって、次の声と重なっている所があります。\n"
+                                    "「全部の声」の「そろえて並べ直す」を押すと、すき間をそろえて並べ直せます。")
+
     def on_voice_edit(self):
         if self._loading:
             return
@@ -2543,7 +2986,10 @@ class MainWindow(QMainWindow):
         if not t.voice_uid:
             t.start = self.tp_start.value()
             t.end = max(self.tp_end.value(), t.start + 0.1)
-        t.position = ["bottom", "top", "center"][self.tp_pos.currentIndex()]
+        pos = ["bottom", "top", "center"][self.tp_pos.currentIndex()]
+        if pos != t.position:
+            t.dx = t.dy = 0.0     # 場所を選び直したら、ドラッグでずらした分は戻す
+        t.position = pos
         t.size = self.tp_size.value()
         t.box = self.tp_box.isChecked()
         self.proj.telops.sort(key=lambda x: x.start)   # 並び替えで番号が変わっても選択を保つ
@@ -2582,6 +3028,60 @@ class MainWindow(QMainWindow):
             t.voice_uid = ""
             self.after_change()
 
+    # ---- プレビューで直接動かす ----
+    def _kind_of(self, obj):
+        if isinstance(obj, Cast) and obj in self.proj.casts:
+            return "chara", self.proj.casts.index(obj)
+        if isinstance(obj, Telop) and obj in self.proj.telops:
+            return "telop", self.proj.telops.index(obj)
+        if isinstance(obj, Overlay) and obj in self.proj.overlays:
+            return "overlay", self.proj.overlays.index(obj)
+        return None, -1
+
+    def on_preview_pressed(self, obj):
+        kind, idx = self._kind_of(obj)
+        if kind:
+            self.select(kind, idx)
+
+    def on_preview_moved(self, obj, dx_px, dy_px):
+        kind, idx = self._kind_of(obj)
+        if not kind:
+            return
+        W, H = self.proj.width, self.proj.height
+        fx, fy = dx_px / W, dy_px / H
+        self.push_undo()
+        if kind == "chara":
+            obj.dx = round(max(-0.9, min(0.9, obj.dx + fx)), 3)
+            obj.dy = round(max(-0.6, min(0.8, obj.dy + fy)), 3)
+        elif kind == "overlay":
+            obj.x = round(max(0.0, min(1.0, obj.x + fx)), 3)
+            obj.y = round(max(0.0, min(1.0, obj.y + fy)), 3)
+        else:
+            shift = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+            group = [obj]
+            if obj.voice_uid and not shift:
+                # セリフのテロップは、同じ場所にあるものをまとめて動かす
+                group = [t for t in self.proj.telops if t.voice_uid and t.position == obj.position
+                         and abs(t.dx - obj.dx) < 1e-6 and abs(t.dy - obj.dy) < 1e-6]
+            for t in group:
+                t.dx = round(max(-0.9, min(0.9, t.dx + fx)), 3)
+                t.dy = round(max(-0.9, min(0.9, t.dy + fy)), 3)
+            if len(group) > 1:
+                self.flash_hint(f"セリフのテロップ {len(group)} 個をまとめて動かしました")
+        self.after_change()
+        kind, idx = self._kind_of(obj)
+        self.select(kind, idx)
+
+    def reset_telop_shift(self):
+        t = self.cur()
+        if not isinstance(t, Telop):
+            return
+        self.push_undo()
+        group = [x for x in self.proj.telops if x.voice_uid and x.position == t.position] if t.voice_uid else [t]
+        for x in group:
+            x.dx = x.dy = 0.0
+        self.after_change()
+
     def apply_style_all(self):
         t = self.cur()
         if not isinstance(t, Telop):
@@ -2589,6 +3089,7 @@ class MainWindow(QMainWindow):
         self.push_undo()
         for o in self.proj.telops:
             o.position, o.size, o.color, o.outline, o.box = t.position, t.size, t.color, t.outline, t.box
+            o.dx, o.dy = t.dx, t.dy
         self.after_change()
         self.flash_hint(f"{len(self.proj.telops)} 個のテロップを同じ見た目にしました")
 
@@ -2635,6 +3136,23 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, APP_NAME, "見つからないファイルがあります：\n" + "\n".join(missing[:10]))
             return
         self.engine.pause()
+        o = self._outro() if proj is None else None
+        if o and self.proj.clips and not self._is_outro(self.proj.clips[-1], o) \
+                and self.settings.value("outro/ask", True, type=bool):
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setText(f"最後に入れる映像（{os.path.basename(o['path'])}）がまだ付いていません。付けますか？")
+            b_add = box.addButton("付けて書き出す", QMessageBox.ButtonRole.AcceptRole)
+            box.addButton("付けずに書き出す", QMessageBox.ButtonRole.NoRole)
+            b_cancel = box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() is b_cancel:
+                return
+            if box.clickedButton() is b_add:
+                self.add_outro(quiet=True)
+        if proj is None and self.settings.value("export/check", True, type=bool):
+            if not self.review_check(manual=False):
+                return
         base = name or (os.path.splitext(os.path.basename(self.path))[0] if self.path else "動画")
         vids = os.path.expanduser("~/ビデオ")
         start_dir = self.settings.value("dir/export", vids if os.path.isdir(vids) else os.path.expanduser("~"))
@@ -2659,12 +3177,62 @@ class MainWindow(QMainWindow):
             suggest = os.path.splitext(out)[0] + "_完成.mp4"
         self.settings.setValue("dir/export", os.path.dirname(out))
         work = tempfile.mkdtemp(dir=self.workdir)
+        gpu = None
+        if self.settings.value("export/gpu", True, type=bool):
+            from .gpu import detect
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                gpu = detect()
+            finally:
+                QApplication.restoreOverrideCursor()
+        self._run_export(P, out, work, gpu)
+
+    def review_check(self, manual=False):
+        """書き出す前のおさらい。書き出してよければ True"""
+        from .check import ReviewDialog, find_issues
+        issues = find_issues(self.proj)
+        if not issues:
+            if manual:
+                QMessageBox.information(self, APP_NAME, "✅ 気になる所は見つかりませんでした。")
+            return True
+        d = ReviewDialog(self, issues, exporting=not manual)
+        d.jump.connect(self._jump_to_issue)
+        return d.exec() == QDialog.DialogCode.Accepted
+
+    def _jump_to_issue(self, kind, idx, t):
+        if kind and idx >= 0:
+            self.select(kind, idx)
+        if t is not None:
+            self.engine.seek(float(t) + 0.01)
+
+    def _set_gpu(self, on):
+        self.settings.setValue("export/gpu", bool(on))
+
+    def test_gpu(self):
+        from .gpu import detect, forget
+        forget()
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            cmd, total = build_command(P, out, work)
+            g = detect()
+        finally:
+            QApplication.restoreOverrideCursor()
+        if g:
+            self.act_gpu.setChecked(True)
+            QMessageBox.information(self, APP_NAME, f"✅ {g['label']}が使えます（{g['kind']} {g['device']}）。\n"
+                                    "書き出しが速くなります。")
+        else:
+            self.act_gpu.setChecked(False)
+            QMessageBox.information(self, APP_NAME, "このパソコンでは、グラフィック機能での書き出しは使えませんでした。\n"
+                                    "今までどおり CPU で書き出します（画質は同じです）。")
+
+    def _run_export(self, P, out, work, gpu):
+        try:
+            cmd, total = build_command(P, out, work, gpu=gpu)
         except Exception as e:
             QMessageBox.critical(self, APP_NAME, f"準備でエラーが起きました：\n{e}")
             return
-        dlg = QProgressDialog("動画を書き出しています…", "中止", 0, 1000, self)
+        how = f"（{gpu['label']}で速く書き出しています）" if gpu else ""
+        dlg = QProgressDialog(f"動画を書き出しています…\n{how}".rstrip(), "中止", 0, 1000, self)
         dlg.setWindowTitle(APP_NAME)
         dlg.setWindowModality(Qt.WindowModality.WindowModal)
         dlg.setMinimumDuration(0)
@@ -2672,6 +3240,7 @@ class MainWindow(QMainWindow):
         proc = QProcess(self)
         self.proc = proc
         log: list[str] = []
+        t0 = time.monotonic()
 
         def on_out():
             for line in bytes(proc.readAllStandardOutput()).decode(errors="ignore").splitlines():
@@ -2691,12 +3260,19 @@ class MainWindow(QMainWindow):
             dlg.reset()
             if canceled:
                 return
+            if code != 0 and gpu:
+                # グラフィック機能でうまくいかなければ、ふつうの方法でやり直す（次からも使わない）
+                self.act_gpu.setChecked(False)
+                self.flash_hint("グラフィック機能での書き出しがうまくいかなかったので、ふつうの方法でやり直します")
+                self._run_export(P, out, work, None)
+                return
             if code != 0:
                 QMessageBox.critical(self, APP_NAME, "書き出しに失敗しました。\n\n" + "".join(log)[-1500:])
                 return
+            took = int(time.monotonic() - t0)
             box = QMessageBox(self)
             box.setWindowTitle(APP_NAME)
-            box.setText(f"動画ができました！\n{out}")
+            box.setText(f"動画ができました！（{took // 60}分{took % 60:02d}秒かかりました）\n{out}")
             open_btn = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
             play_btn = box.addButton("再生する", QMessageBox.ButtonRole.ActionRole)
             box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
@@ -2731,6 +3307,10 @@ class MainWindow(QMainWindow):
     def new_project(self):
         if self.maybe_save():
             self.set_project(Project())
+            if self._template_on():
+                self.apply_template(quiet=True)
+                self.dirty = False
+                self.update_title()
 
     def open_project(self, path=None):
         if isinstance(path, bool):
@@ -2786,6 +3366,7 @@ class MainWindow(QMainWindow):
             self.proc.kill()
         self.engine.pause()
         self.cache.stop_all()
+        self.proxy.stop_all()
         self.clear_autosave()
         shutil.rmtree(self.workdir, ignore_errors=True)
         e.accept()

@@ -90,7 +90,9 @@ def telop_image(tp: Telop, W: int, H: int):
         y = (H - img_h) // 2
     else:
         y = H - margin - img_h
-    return img, x, max(0, y)
+    x += int(W * getattr(tp, "dx", 0.0))
+    y = max(0, y) + int(H * getattr(tp, "dy", 0.0))
+    return img, x, y
 
 
 def _f(v: float) -> str:
@@ -98,7 +100,7 @@ def _f(v: float) -> str:
 
 
 def build_command(proj: Project, out_path: str, workdir: str,
-                  preview: bool = False) -> tuple[list[str], float]:
+                  preview: bool = False, gpu: dict | None = None) -> tuple[list[str], float]:
     """ffmpeg のコマンドと動画全体の長さを返す"""
     W, H, FPS = proj.width, proj.height, proj.fps
     if preview:  # プレビューは小さく速く
@@ -107,6 +109,8 @@ def build_command(proj: Project, out_path: str, workdir: str,
     total = max(0.5, proj.total_length())
 
     args: list[str] = ["ffmpeg", "-hide_banner", "-y"]
+    if gpu and gpu.get("kind") == "vaapi" and not preview:
+        args += ["-vaapi_device", gpu["device"]]
     fc: list[str] = []
     n_in = 0
     AFMT = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
@@ -272,7 +276,10 @@ def build_command(proj: Project, out_path: str, workdir: str,
         nxt = f"vt{k}"
         fc.append(f"[{cur}][{idx}:v]overlay={x}:{y}:enable='between(t,{_f(tp.start)},{_f(tp.end)})'[{nxt}]")
         cur = nxt
-    fc.append(f"[{cur}]format=yuv420p[vout]")
+    if gpu and gpu.get("kind") == "vaapi" and not preview:
+        fc.append(f"[{cur}]format=nv12,hwupload[vout]")
+    else:
+        fc.append(f"[{cur}]format=yuv420p[vout]")
 
     # ---- 声 ----
     mix = ["[ab]"]
@@ -332,9 +339,18 @@ def build_command(proj: Project, out_path: str, workdir: str,
         f.write(";\n".join(fc))
 
     args += ["-filter_complex_script", script, "-map", "[vout]", "-map", "[aout]",
-             "-t", _f(total), "-r", str(FPS),
-             "-c:v", "libx264", "-pix_fmt", "yuv420p"]
-    if preview:
+             "-t", _f(total), "-r", str(FPS)]
+    kind = (gpu or {}).get("kind") if not preview else None
+    if kind == "nvenc":
+        args += ["-c:v", "h264_nvenc", "-preset", "p4", "-rc", "vbr", "-cq", "23", "-b:v", "0",
+                 "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    elif kind == "vaapi":
+        args += ["-c:v", "h264_vaapi", "-qp", "22", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]
+    else:
+        args += ["-c:v", "libx264", "-pix_fmt", "yuv420p"]
+    if kind:
+        pass
+    elif preview:
         args += ["-preset", "ultrafast", "-crf", "30", "-c:a", "aac", "-b:a", "96k"]
     else:
         args += ["-preset", "veryfast", "-crf", "20", "-c:a", "aac", "-b:a", "192k",
