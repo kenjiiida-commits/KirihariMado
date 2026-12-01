@@ -732,6 +732,10 @@ class MainWindow(QMainWindow):
         f.addRow("表示する長さ", self.clip_img_len)
         f.addRow("使う長さ", self.clip_len)
         f.addRow("元の音の大きさ", self.clip_vol_row)
+        self.clip_duck = QCheckBox("声が出ている間は、映像の音を小さくする（全部の映像）")
+        self.clip_duck.setToolTip("ゲーム実況などで、映像の音を残したまま声を聞きやすくする")
+        self.clip_duck.toggled.connect(self.on_clip_duck)
+        f.addRow("", self.clip_duck)
         self.clip_form = f
         l.addLayout(f)
         l.addWidget(note_label("タイムラインで素材の両端をつまんでも長さを変えられます。"))
@@ -748,6 +752,12 @@ class MainWindow(QMainWindow):
         self.clip_img_len.valueChanged.connect(self.on_clip_edit)
         self.clip_vol.valueChanged.connect(self.on_clip_edit)
         return w
+
+    def on_clip_duck(self, on):
+        if self.proj.duck_clips != bool(on):
+            self.push_undo()
+            self.proj.duck_clips = bool(on)
+            self.after_change()
 
     def _page_voice(self):
         w = QWidget()
@@ -1164,6 +1174,10 @@ class MainWindow(QMainWindow):
                 self.clip_form.setRowVisible(self.clip_out, not img)
                 self.clip_form.setRowVisible(self.clip_img_len, img)
                 self.clip_form.setRowVisible(self.clip_vol_row, not img)
+                self.clip_form.setRowVisible(self.clip_duck, not img)
+                self.clip_duck.blockSignals(True)
+                self.clip_duck.setChecked(self.proj.duck_clips)
+                self.clip_duck.blockSignals(False)
                 self.clip_out.setMaximum(c.src_duration if not img else 36000)
                 self.clip_in.setValue(c.in_s)
                 self.clip_out.setValue(c.out_s)

@@ -179,6 +179,7 @@ class Project:
     fps: int = 30
     script: str = ""             # 台本（声を作ったときの文章）
     post: dict = field(default_factory=dict)   # 投稿の準備（タイトル・紹介するもの・リンクなど）
+    duck_clips: bool = False     # 声が出ている間は、映像の音（ゲームの音など）を小さくする
 
     # ---- 長さの計算 ----
     def clip_offset(self, index: int) -> float:
@@ -253,6 +254,7 @@ class Project:
             "script": self.script,
             "thumb": asdict(self.thumb),
             "post": dict(self.post),
+            "duck_clips": self.duck_clips,
         }
 
     @classmethod
@@ -275,6 +277,7 @@ class Project:
         p.script = d.get("script", "")
         p.thumb = Thumb(**d.get("thumb", {}))
         p.post = dict(d.get("post") or {}) if isinstance(d.get("post"), dict) else {}
+        p.duck_clips = bool(d.get("duck_clips", False))
         return p
 
     def save(self, path: str):

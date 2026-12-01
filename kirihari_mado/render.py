@@ -293,13 +293,20 @@ def build_command(proj: Project, out_path: str, workdir: str,
         voice_labels.append(f"[vo{k}]")
     has_voice = bool(voice_labels)
     duck = has_voice and proj.bgm.path and proj.bgm.duck
+    duck_clip = has_voice and getattr(proj, "duck_clips", False) and any(
+        c.has_audio and c.volume > 0 for c in proj.clips)
     if has_voice:
         fc.append(f"{''.join(voice_labels)}amix=inputs={len(voice_labels)}:normalize=0:duration=longest[vmix0]")
-        if duck:
-            fc.append("[vmix0]asplit=2[vmix][vside]")
+        outs = ["[vmix]"] + (["[vside]"] if duck else []) + (["[vside2]"] if duck_clip else [])
+        if len(outs) > 1:
+            fc.append(f"[vmix0]asplit={len(outs)}{''.join(outs)}")
         else:
             fc.append("[vmix0]anull[vmix]")
         mix.append("[vmix]")
+        if duck_clip:
+            # 声が出ている間は、映像の音（ゲームの音など）を小さくする
+            fc.append("[ab][vside2]sidechaincompress=threshold=0.015:ratio=5:attack=40:release=600[abd]")
+            mix[0] = "[abd]"
 
     # ---- 効果音 ----
     for k, o in enumerate(proj.overlays):

@@ -83,8 +83,13 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   立ち絵の置き場所は `position`（"left" / "right" / "center"）、`size`（画面の高さに対する割合、例 0.6）、
   `dx`・`dy`（画面の幅・高さに対する割合でずらす。dx は＋で右、dy は＋で下。例 dy: 0.15 で少し下げる）。
   画面録画の大事なところ（左のメニューなど）に立ち絵がかぶらないようにすると見やすい。
+- 場面の `telops` … 場面の始めからの秒（`from`・`to`）で出す文字。`position`・`size`・`color`・`outline`・`box`（true で半透明の帯）が書ける。
+  声を入れずに字幕だけの動画にするときは、`lines` を書かずに `duration` と `telops` だけ書く。
 - `post` … 投稿の準備に入れておく内容（省略可）。`subject`（紹介するもの）、`catch`（一言でいうと）、
   `url`（ダウンロード先）、`hashtags`（空白区切り）。いちばん上の `title` は動画のタイトルの案として入る。
+- 映像の `volume`（0〜1）… 書くと、声があっても映像の音を残す（書かないと、声がある場面では映像の音は消える）。
+  ゲーム実況などで映像の音を生かすときは、各映像に `"volume": 0.6` などを書き、いちばん上に `"keep_video_sound": true` を書くと、
+  声が出ている間だけ映像の音が自動で小さくなる。
 - `line_telop` … セリフのテロップの見た目（省略可）。`position`（"top" / "center" / "bottom"）、`size`（標準 64）、
   `box`（true で半透明の帯を敷く）。録画の下に字幕などが入っているときは `"position": "top"` にするとぶつからない。
 - `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
@@ -446,6 +451,8 @@ class PlanBuilder(QObject):
             win.push_undo()
             P.clips, P.voices, P.telops, P.chapters, P.overlays = [], [], [], [], []
             P.script = script_text(plan)
+            if "keep_video_sound" in plan:      # 映像の音（ゲームの音など）を残す
+                P.duck_clips = bool(plan.get("keep_video_sound"))
             # 投稿の準備（タイトル・紹介するもの・ダウンロード先）
             if isinstance(plan.get("title"), str) and plan["title"].strip():
                 P.post["title"] = plan["title"].strip()
@@ -572,7 +579,8 @@ class PlanBuilder(QObject):
                             continue
                         P.clips.append(Clip(p_, kind="video", in_s=round(x, 3), out_s=round(x + take, 3),
                                             src_duration=dur, has_audio=info["has_audio"],
-                                            volume=0.0 if P.voices or line_starts else float(it.get("volume", 1.0))))
+                                            volume=float(it["volume"]) if isinstance(it.get("volume"), (int, float))
+                                            else (0.0 if P.voices or line_starts else 1.0)))
                         used.append((x, x + take, vt))
                         vt += take
                         budget -= take
@@ -619,7 +627,8 @@ class PlanBuilder(QObject):
                     en = s0 + float(tp.get("to", tp.get("from", 0.0) + 3.0))
                     P.telops.append(Telop(text=str(tp["text"]), start=round(st, 2), end=round(max(en, st + 0.3), 2),
                                           position=tp.get("position", "top"), size=int(tp.get("size", 64)),
-                                          color=tp.get("color", "#ffe600"), outline=tp.get("outline", "#000000")))
+                                          color=tp.get("color", "#ffe600"), outline=tp.get("outline", "#000000"),
+                                          box=bool(tp.get("box", False))))
                 # 効果音
                 for sd in sc.get("sounds", []) or []:
                     nm = sd.get("name") or sd.get("file") or ""
