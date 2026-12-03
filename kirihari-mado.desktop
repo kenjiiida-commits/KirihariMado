@@ -11,5 +11,5 @@ Icon=kirihari-mado
 Terminal=false
 Categories=AudioVideo;Video;AudioVideoEditing;
 Keywords=video;edit;youtube;voicevox;動画;編集;テロップ;
-MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;
+MimeType=video/mp4;video/x-matroska;video/quicktime;video/webm;application/x-subrip;
 StartupWMClass=kirihari-mado

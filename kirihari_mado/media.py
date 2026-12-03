@@ -79,3 +79,27 @@ def fmt_time(sec: float) -> str:
     sec = max(0.0, sec)
     m, s = divmod(sec, 60)
     return f"{int(m)}:{s:05.2f}"
+
+
+def parse_srt(path):
+    """字幕ファイル（.srt）を読む → [(始まり秒, 終わり秒, 文字)]"""
+    import re
+    with open(path, encoding="utf-8-sig", errors="replace") as fh:
+        text = fh.read().replace("\r\n", "\n").replace("\r", "\n")
+    tm = re.compile(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,.](\d+)")
+
+    def sec(h, m, s, ms):
+        return int(h) * 3600 + int(m) * 60 + int(s) + int(ms.ljust(3, "0")[:3]) / 1000
+    out = []
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = block.split("\n")
+        for i, line in enumerate(lines):
+            m = tm.search(line)
+            if m:
+                body = "\n".join(lines[i + 1:]).strip()
+                if body:
+                    out.append((sec(*m.groups()[:4]), sec(*m.groups()[4:]), body))
+                break
+    if not out and text.strip():
+        raise ValueError("字幕の時間（00:00:01,000 --> 00:00:03,000 の形）が見つかりません")
+    return out

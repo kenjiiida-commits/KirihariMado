@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 
 from .busy import run as busy_run
 from . import APP_NAME, __version__
-from .media import (AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, VOICE_EXT, ext, fmt_time,
+from .media import (AUDIO_EXT, IMAGE_EXT, VIDEO_EXT, VOICE_EXT, ext, fmt_time, parse_srt,
                     probe, tools_ok, voicevox_text)
 from .bgremove import has_transparent_edge, output_path, remove_bg
 from .analysis import MODES, MediaCache, detect_args, keep_segments, parse_detect
@@ -1350,10 +1350,22 @@ class MainWindow(QMainWindow):
         clips = [f for f in files if ext(f) in VIDEO_EXT | IMAGE_EXT]
         voices = [f for f in files if ext(f) in VOICE_EXT]
         music = [f for f in files if ext(f) in AUDIO_EXT - VOICE_EXT]
+        subs = [f for f in files if ext(f) == ".srt"]
         if row == "bgm" and voices and not music:      # BGM の行に wav を落とした
             music, voices = voices, []
+        sub_at = 0.0
         if clips:
+            before = {id(c) for c in self.proj.clips}
             self.add_clips(clips, at_time=t if row == "clip" else None)
+            new_i = [i for i, c in enumerate(self.proj.clips) if id(c) not in before]
+            if new_i:                                 # 字幕は、入れた動画の始まりに合わせる
+                sub_at = sum(c.length for c in self.proj.clips[:new_i[0]])
+            else:                                     # 動画を読めなかった
+                subs = []
+        elif t is not None:
+            sub_at = t
+        if subs:
+            self.import_srt(subs, sub_at)
         if voices:
             self.add_voices(voices, at_time=t if row in ("voice", "telop") else None)
         if music:
@@ -1471,6 +1483,34 @@ class MainWindow(QMainWindow):
         self.proj.telops.sort(key=lambda x: x.start)
         self.select("telop", self.proj.telops.index(t))
         self.after_change()
+
+    def import_srt(self, files, offset=0.0):
+        """字幕ファイル（.srt）をテロップとして入れる。そらみ窓の「〇〇_テロップ.srt」「〇〇_字幕.srt」など。"""
+        names = "\n".join(os.path.basename(f) for f in files)
+        ans = QMessageBox.question(self, APP_NAME, "字幕ファイルがあります。テロップとして入れますか？\n\n" + names)
+        if ans != QMessageBox.StandardButton.Yes:
+            return
+        rows = []
+        for f in files:
+            try:
+                items = parse_srt(f)
+            except (OSError, ValueError) as exc:
+                QMessageBox.warning(self, APP_NAME, f"字幕ファイルを読めませんでした：{os.path.basename(f)}\n\n{exc}")
+                continue
+            small = "テロップ" not in os.path.basename(f)          # 「字幕」はテロップより小さめに
+            rows += [(s, e, text, small) for s, e, text in items]
+        if not rows:
+            return
+        self.push_undo()
+        st = self._telop_style()
+        for s, e, text, small in rows:
+            kw = dict(st)
+            if small:
+                kw.update(size=max(32, int(kw["size"] * 0.7)), position="bottom")
+            self.proj.telops.append(Telop(text=text, start=round(offset + s, 2), end=round(offset + e, 2), **kw))
+        self.proj.telops.sort(key=lambda x: x.start)
+        self.after_change()
+        self.statusBar().showMessage(f"字幕ファイルから {len(rows)} 個のテロップを入れました", 6000)
 
     def add_telop(self, at=None):
         if isinstance(at, bool):
