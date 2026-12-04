@@ -94,6 +94,11 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   声が出ている間だけ映像の音が自動で小さくなる。
 - `line_telop` … セリフのテロップの見た目（省略可）。`position`（"top" / "center" / "bottom"）、`size`（標準 64）、
   `box`（true で半透明の帯を敷く）。録画の下に字幕などが入っているときは `"position": "top"` にするとぶつからない。
+- `素材一覧.json` には、素材のほかに、きりはり窓に登録してあるもの（「登録した立ち絵」「登録したBGM」「効果音」
+  「VOICEVOXの声」「いつもの設定」）も入っている。立ち絵の見た目は `立ち絵一覧.jpg`（番号つき）で見られる。
+  キャラは、登録した立ち絵の「キャラ名」と同じ名前にすると、その絵が自動で付く。同じキャラに絵が何枚かあるときは、
+  `casts` に `"image": "絵の名前"`（または一覧の番号）を書くと、その絵を使う。声は「VOICEVOXの声」の名前から選ぶ。
+  「いつもの設定」があれば、そのキャラの場所・大きさ・BGM に合わせると、ほかの動画とそろう。
 - `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
   雰囲気が合う曲を選んでください。`volume` は 0〜1（声の間は自動で小さくなる）
 - `scenes` … 場面の並び。各場面の `title` は YouTube のチャプター（目次）になる。
@@ -168,6 +173,85 @@ def contact_sheets(path, dur, outdir, base, per_sheet=16, cols=4):
     return outs
 
 
+def available_assets(work):
+    """きりはり窓に登録してある立ち絵・BGM・効果音・VOICEVOX の声・いつもの設定（Claude が台本を作るときに使う）"""
+    out = {}
+    # 登録した BGM
+    from .bgmlib import load as bgm_load
+    out["登録したBGM"] = [{"曲名": e["title"], "file": e.get("orig") or os.path.basename(e["path"]),
+                          "作曲者": e.get("artist", ""), "サイト": e.get("site", ""), "雰囲気": e.get("mood", ""),
+                          "長さ": e.get("duration", 0)} for e in bgm_load()]
+    # 登録した立ち絵（見た目は「立ち絵一覧.jpg」）
+    from . import library
+    items = library.load()
+    out["登録した立ち絵"] = [{"番号": i + 1, "キャラ名": e.get("chara", ""), "絵の名前": e.get("label", ""),
+                            "口パク": ("目と口パク（1枚の絵から）" if e.get("rig_dir") else
+                                     "口を開けた絵あり" if e.get("path_open") else "なし（ぴょこぴょこ動く）")}
+                           for i, e in enumerate(items)]
+    if items:
+        try:
+            sheet = tachie_sheet(items)
+            sheet.save(os.path.join(work, "立ち絵一覧.jpg"), "JPG", 85)
+        except Exception:  # noqa: BLE001
+            pass
+    # 効果音
+    se_dir = os.path.join(os.path.expanduser("~/.local/share/kirihari-mado"), "se")
+    builtin = ["ピコン", "ドン", "キラーン", "ブッブー", "シュッ", "ポン"]
+    own = []
+    try:
+        own = sorted(os.path.splitext(n)[0] for n in os.listdir(se_dir)
+                     if os.path.splitext(n)[0] not in builtin and ext(n) in AUDIO_EXT)
+    except OSError:
+        pass
+    out["効果音"] = builtin + own
+    # VOICEVOX の声（つながっていれば）
+    try:
+        from .voicevox import speakers
+        out["VOICEVOXの声"] = [s[0] for s in speakers()]
+    except Exception:  # noqa: BLE001
+        out["VOICEVOXの声"] = "（VOICEVOX が起動していなかったので分かりません）"
+    # いつもの設定
+    try:
+        from . import template
+        d = template.load()
+        if d:
+            out["いつもの設定"] = {"キャラ": [{"name": c.get("name"), "position": c.get("position"),
+                                            "size": c.get("size"), "dx": c.get("dx"), "dy": c.get("dy")}
+                                           for c in d.get("casts", [])],
+                               "BGM": os.path.basename((d.get("bgm") or {}).get("path", "")),
+                               "セリフのテロップ": d.get("telop"), "動画の形": f"{d.get('width')}x{d.get('height')}"}
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def tachie_sheet(items, cell_w=200, cell_h=300, cols=6, band=60):
+    """登録した立ち絵を、番号とキャラ名つきで 1 枚に並べる"""
+    from PySide6.QtGui import QColor, QFont, QPainter
+    rows = (len(items) + cols - 1) // cols
+    W, H = cell_w * min(cols, len(items)), (cell_h + band) * rows
+    sheet = QImage(W, H, QImage.Format.Format_RGB32)
+    sheet.fill(QColor("#c8d8c8"))
+    p = QPainter(sheet)
+    f = QFont()
+    f.setPixelSize(15)
+    f.setBold(True)
+    p.setFont(f)
+    for i, e in enumerate(items):
+        x, y = (i % cols) * cell_w, (i // cols) * (cell_h + band)
+        img = QImage(e["path"])
+        if not img.isNull():
+            s = img.scaled(cell_w - 10, cell_h - 10, Qt.AspectRatioMode.KeepAspectRatio,
+                           Qt.TransformationMode.SmoothTransformation)
+            p.drawImage(x + (cell_w - s.width()) // 2, y + 5 + (cell_h - 10 - s.height()), s)
+        p.fillRect(x, y + cell_h, cell_w, band, QColor("#222"))
+        p.setPen(QColor("#fff"))
+        p.drawText(x + 6, y + cell_h + 4, cell_w - 12, band - 6, Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap,
+                   f"{i + 1}. {e.get('label') or e.get('chara')}")
+    p.end()
+    return sheet
+
+
 def make_consult_zip(files, out_zip, progress=lambda s: None):
     work = out_zip + "_work"
     shutil.rmtree(work, ignore_errors=True)
@@ -206,11 +290,10 @@ def make_consult_zip(files, out_zip, progress=lambda s: None):
         else:
             continue
         manifest.append(item)
-    from .bgmlib import load as bgm_load
-    bgms = [{"曲名": e["title"], "file": e.get("orig") or os.path.basename(e["path"]), "作曲者": e.get("artist", ""),
-             "雰囲気": e.get("mood", ""), "長さ": e.get("duration", 0)} for e in bgm_load()]
+    progress("登録した立ち絵・BGM・声を調べています…")
+    extra = available_assets(work)
     with open(os.path.join(work, "素材一覧.json"), "w", encoding="utf-8") as fp:
-        json.dump({"app": "kirihari-mado", "素材": manifest, "登録したBGM": bgms}, fp, ensure_ascii=False, indent=2)
+        json.dump(dict({"app": "kirihari-mado", "素材": manifest}, **extra), fp, ensure_ascii=False, indent=2)
     with open(os.path.join(work, "CLAUDE_README.md"), "w", encoding="utf-8") as fp:
         fp.write(CLAUDE_README)
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
@@ -485,8 +568,21 @@ class PlanBuilder(QObject):
                 P.width, P.height = 1920, 1080
             # キャスト
             labels = {s[1]: s[0] for s in getattr(self, "styles", [])}
+            from . import library as _lib
+            lib_items = _lib.load()
             for c in plan.get("casts") or []:
                 cast = P.cast_by_name(c["name"]) or win._new_cast(c["name"])
+                want = c.get("image")      # 登録した立ち絵の「絵の名前」か「番号」で選ぶ
+                if want not in (None, ""):
+                    hit = None
+                    if isinstance(want, int) or (isinstance(want, str) and want.isdigit()):
+                        k = int(want) - 1
+                        hit = lib_items[k] if 0 <= k < len(lib_items) else None
+                    else:
+                        hit = next((e for e in lib_items if e.get("label") == want), None) or \
+                            next((e for e in lib_items if want in (e.get("label") or "")), None)
+                    if hit:
+                        win._apply_entry(cast, hit)
                 if c["name"] in getattr(self, "sid", {}):
                     cast.style_id = self.sid[c["name"]]
                     cast.style_label = labels.get(cast.style_id, "")
