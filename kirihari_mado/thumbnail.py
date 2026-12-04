@@ -157,6 +157,12 @@ def render_thumb(t: Thumb, chara_path: str = "") -> QImage:
     return img
 
 
+def kazari_cmd():
+    """サムネ専用ソフト「かざり窓」の起動コマンド。入っていなければ None。"""
+    import shutil
+    return shutil.which("kazari-mado")
+
+
 def grab_frame(proj, t_sec, out_png) -> bool:
     """タイムラインの t_sec の場面を画像にする"""
     acc = 0.0
@@ -307,6 +313,11 @@ class ThumbnailDialog(QDialog):
         tip.setStyleSheet("color:#888;")
         left.addWidget(tip)
         brow = QHBoxLayout()
+        if kazari_cmd():                    # かざり窓が入っていれば、もっと凝ったサムネをそちらで作れる
+            kz = QPushButton("🎨 かざり窓で仕上げる")
+            kz.setToolTip("今の背景・大きな文字・立ち絵を、サムネ専用ソフト「かざり窓」に渡して開きます")
+            kz.clicked.connect(self.send_to_kazari)
+            brow.addWidget(kz)
         brow.addStretch()
         brow.addWidget(close)
         brow.addWidget(save)
@@ -451,6 +462,28 @@ class ThumbnailDialog(QDialog):
                 break
         self.commit()
         QMessageBox.information(self, "サムネイル", f"保存しました！\n{out}\n\nYouTube Studio の「サムネイルをアップロード」で使えます。")
+
+    def send_to_kazari(self):
+        """背景・大きな文字・小さな文字・立ち絵を、かざり窓に渡して開く。"""
+        from PySide6.QtCore import QProcess
+        t = self.t
+        args = []
+        if t.bg and os.path.exists(t.bg):
+            args += ["--background", t.bg]
+        if t.text1.strip():
+            args += ["--title", t.text1.strip()]
+        if t.text2.strip():
+            args += ["--subtitle", t.text2.strip()]
+        chara = t.chara_path or self.win.proj.main_chara_path
+        if t.show_chara and chara and os.path.exists(chara):
+            args += ["--chara", chara]
+        if self.win.path:                   # サムネは動画のプロジェクトと同じフォルダに書き出す
+            args += ["--save-dir", os.path.dirname(os.path.abspath(self.win.path)),
+                     "--name", os.path.splitext(os.path.basename(self.win.path))[0] + "_サムネイル"]
+        self.commit()
+        cmd = kazari_cmd()
+        if not cmd or not QProcess.startDetached(cmd, args):
+            QMessageBox.warning(self, "サムネイル", "かざり窓を起動できませんでした。")
 
     def commit(self):
         """設定をプロジェクトに残す（次に開いたとき同じ状態から）"""
