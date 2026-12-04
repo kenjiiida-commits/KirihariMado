@@ -85,6 +85,8 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   画面録画の大事なところ（左のメニューなど）に立ち絵がかぶらないようにすると見やすい。
 - 場面の `telops` … 場面の始めからの秒（`from`・`to`）で出す文字。`position`・`size`・`color`・`outline`・`box`（true で半透明の帯）が書ける。
   声を入れずに字幕だけの動画にするときは、`lines` を書かずに `duration` と `telops` だけ書く。
+- 声が映像に収まらない場面は、自動で話す速さを上げ（1.2 倍まで）、それでも足りなければ映像をゆっくり（0.75 倍まで）にする。
+  したくないときは、いちばん上に `"fit": false` を書く。
 - `post` … 投稿の準備に入れておく内容（省略可）。`subject`（紹介するもの）、`catch`（一言でいうと）、
   `url`（ダウンロード先）、`hashtags`（空白区切り）。いちばん上の `title` は動画のタイトルの案として入る。
 - 映像の `volume`（0〜1）… 書くと、声があっても映像の音を残す（書かないと、声がある場面では映像の音は消える）。
@@ -330,6 +332,23 @@ def script_text(plan):
     return "\n".join(parts)
 
 
+MAX_TALK_SPEED = 1.2     # 声は 1.2 倍まで速くする
+MIN_VIDEO_SPEED = 0.75   # 映像は 0.75 倍までゆっくりにする（それでも足りなければ最後の絵で止める）
+
+
+def faster_wav(path, f):
+    """声のファイルを f 倍の速さにした新しいファイルを作る（声の高さはそのまま）"""
+    out = os.path.splitext(path)[0] + f"_x{f:.2f}.wav"
+    if os.path.exists(out):
+        return out
+    try:
+        r = busy_run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", path,
+                      "-af", f"atempo={f:.4f}", out], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return out if r.returncode == 0 and os.path.exists(out) else None
+
+
 class PlanBuilder(QObject):
     """編集指示から、声を作ってタイムラインを組み立てる"""
     done = Signal(str)          # 結果の文（空なら中止）
@@ -488,6 +507,8 @@ class PlanBuilder(QObject):
                         cast.style_label = labels.get(cast.style_id, "")
             gap = float(self.settings.value("script/gap", 0.3))
             blank = float(self.settings.value("script/blank", 0.8))
+            fit = bool(plan.get("fit", True)) and self.settings.value("plan/fit", True, type=bool)
+            self.fitted = {"talk": 0, "video": 0}
             se = win.builtin_sounds()
             work = os.path.join(os.path.expanduser("~/.local/share/kirihari-mado"), "auto")
             os.makedirs(work, exist_ok=True)
@@ -500,6 +521,45 @@ class PlanBuilder(QObject):
                 s0 = t
                 if sc.get("title"):
                     P.chapters.append(Chapter(t=round(s0, 2), title=str(sc["title"])))
+                items = sc.get("video") or []
+                natural = 0.0
+                only_video = 0.0
+                for it in items:
+                    p_ = self.find(it.get("file", ""))
+                    if not p_:
+                        continue
+                    if ext(p_) in IMAGE_EXT:
+                        natural += float(it.get("duration", 3.0))
+                    else:
+                        d = probe(p_)["duration"]
+                        x = max(0.0, min(float(it.get("to", d)), d) - float(it.get("from", 0.0)))
+                        natural += x
+                        only_video += x
+                # 声が映像に収まらないときの自動調整：①話す速さを少し上げる ②映像を少しゆっくりにする
+                vsp = 1.0
+                ks = [k for k in range(k_line, len(self.lines)) if self.lines[k][0] == si]
+                if fit and ks and only_video > 0.5 and abs(natural - only_video) < 0.01:
+                    def talk_len():
+                        tl = 0.0
+                        for k in ks:
+                            tl += (voices[k][1] if k in voices else max(1.5, len(self.lines[k][2]) * 0.15)) + gap
+                            if self.lines[k][3] and k != ks[0]:
+                                tl += blank * self.lines[k][3]
+                        return tl - gap + 0.5
+                    tl = talk_len()
+                    if tl > natural + 0.3:
+                        f = min(MAX_TALK_SPEED, tl / natural)
+                        if f > 1.03:
+                            for k in ks:
+                                if k in voices:
+                                    fp = faster_wav(voices[k][0], f)
+                                    if fp:
+                                        voices[k] = (fp, voices[k][1] / f)
+                            self.fitted["talk"] += 1
+                        tl = talk_len()
+                        if tl > natural + 0.3:
+                            vsp = max(MIN_VIDEO_SPEED, natural / tl)
+                            self.fitted["video"] += 1
                 line_starts = []
                 cur = s0
                 first = True
@@ -528,18 +588,8 @@ class PlanBuilder(QObject):
                     k_line += 1
                 talk_end = (cur - gap + 0.5) if line_starts else s0
                 # 映像
-                items = sc.get("video") or []
-                natural = 0.0
-                for it in items:
-                    p_ = self.find(it.get("file", ""))
-                    if not p_:
-                        continue
-                    if ext(p_) in IMAGE_EXT:
-                        natural += float(it.get("duration", 3.0))
-                    else:
-                        d = probe(p_)["duration"]
-                        natural += max(0.0, min(float(it.get("to", d)), d) - float(it.get("from", 0.0)))
-                s1 = max(talk_end, s0 + float(sc.get("duration", 0) or 0))
+                natural = natural / vsp
+                s1 = max(talk_end, s0 + float(sc.get("duration", 0) or 0) / vsp)
                 if not line_starts and not sc.get("duration"):
                     s1 = s0 + max(1.0, natural)
                 need = s1 - s0
@@ -569,22 +619,24 @@ class PlanBuilder(QObject):
                     if key not in keeps:
                         segs = freeze_keep(p_, a, b - a) if it.get("cut_still") else [(0.0, b - a)]
                         keeps[key] = [(a + x, a + y) for x, y in segs]
-                    budget = need if last_item else min(need, sum(y - x for x, y in keeps[key]))
+                    # budget・need はタイムラインの秒、x・y・take は元の動画の秒（vsp 倍で進む）
+                    budget = need if last_item else min(need, sum(y - x for x, y in keeps[key]) / vsp)
                     used = []
                     for x, y in keeps[key]:
                         if budget <= 0.05:
                             break
-                        take = min(y - x, budget)
+                        take = min(y - x, budget * vsp)
                         if take < 0.1:
                             continue
                         P.clips.append(Clip(p_, kind="video", in_s=round(x, 3), out_s=round(x + take, 3),
                                             src_duration=dur, has_audio=info["has_audio"],
                                             volume=float(it["volume"]) if isinstance(it.get("volume"), (int, float))
-                                            else (0.0 if P.voices or line_starts else 1.0)))
+                                            else (0.0 if P.voices or line_starts else 1.0),
+                                            speed=round(vsp, 3)))
                         used.append((x, x + take, vt))
-                        vt += take
-                        budget -= take
-                        need -= take
+                        vt += take / vsp
+                        budget -= take / vsp
+                        need -= take / vsp
                     # 手動ズーム（元の動画の時刻 → タイムラインの時刻）
                     for z in it.get("zoom", []) or []:
                         zf, zt = float(z.get("from", a)), float(z.get("to", b))
@@ -592,14 +644,15 @@ class PlanBuilder(QObject):
                             s_, e_ = max(zf, ux), min(zt, uy)
                             if e_ - s_ >= 0.3:
                                 sc_ = float(z.get("scale", 1.8))
-                                P.overlays.append(Overlay(kind="zoom", start=round(ut + s_ - ux, 2),
-                                                          end=round(ut + e_ - ux, 2),
+                                P.overlays.append(Overlay(kind="zoom", start=round(ut + (s_ - ux) / vsp, 2),
+                                                          end=round(ut + (e_ - ux) / vsp, 2),
                                                           x=zoom_x(float(z.get("x", 0.5)), sc_),
                                                           y=zoom_x(float(z.get("y", 0.5)), sc_), zoom=sc_))
                     if it.get("auto_zoom"):
                         for ux, uy, ut in used:
                             for zs, ze, zx, zy, zz in motion_regions(p_, ux, uy - ux):
-                                P.overlays.append(Overlay(kind="zoom", start=round(ut + zs, 2), end=round(ut + ze, 2),
+                                P.overlays.append(Overlay(kind="zoom", start=round(ut + zs / vsp, 2),
+                                                          end=round(ut + ze / vsp, 2),
                                                           x=zx, y=zy, zoom=zz, auto=True))
                     if last_item and need > 0.05 and used:
                         png = os.path.join(work, f"hold_{int(time.time() * 1000)}_{len(P.clips)}.png")
@@ -671,6 +724,10 @@ class PlanBuilder(QObject):
         win.engine.seek(0)
         msg = (f"編集指示どおりに組み立てました！\n\n場面 {len(plan['scenes'])} 個・声 {len(P.voices)} 個・"
                f"映像 {len(P.clips)} 個（全体 {fmt_time(P.total_length())[:-3]}）")
+        ft = getattr(self, "fitted", {})
+        if ft.get("talk") or ft.get("video"):
+            msg += ("\n\n声が映像に収まらない場面を、自動でそろえました"
+                    f"（話す速さを上げた場面 {ft.get('talk', 0)} 個・映像をゆっくりにした場面 {ft.get('video', 0)} 個）。")
         if missing:
             msg += "\n\n⚠ 見つからなかったファイル：\n" + "\n".join(dict.fromkeys(missing))
         self.done.emit(msg)

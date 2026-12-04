@@ -10,8 +10,8 @@ import sys
 import tempfile
 import time
 
-from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize
-from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter, QCursor
+from PySide6.QtCore import Qt, QSettings, QProcess, QTimer, QSize, QUrl
+from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut, QIcon, QFont, QImage, QPixmap, QPainter, QCursor, QDesktopServices
 from PySide6.QtWidgets import (
     QAbstractSpinBox, QApplication, QCheckBox, QDialog, QDialogButtonBox, QInputDialog, QMenu, QColorDialog, QComboBox, QDoubleSpinBox,
     QFileDialog, QFormLayout, QFrame, QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
@@ -408,6 +408,7 @@ class MainWindow(QMainWindow):
         self.voice_menu = QMenu(self)
         self.voice_menu.addAction("📜 台本から声を作る（VOICEVOX）", lambda *_: self.open_script())
         self.voice_menu.addAction("＋ 声のファイル（.wav）を入れる", lambda *_: self.add_voices())
+        self.voice_menu.addAction("📄 字幕ファイル（.srt）を声にする", lambda *_: self.pick_srt())
         self.voice_menu.addSeparator()
         a_tel = self.voice_menu.addAction("💬 声を入れたらテロップも自動で作る")
         a_tel.setCheckable(True)
@@ -575,6 +576,10 @@ class MainWindow(QMainWindow):
         cm.addAction("📦 ① 相談用の zip を作る（Claude に送る）", lambda *_: self.consult_zip())
         cm.addAction("📥 ② Claude の編集指示を読み込む", lambda *_: self.load_plan_file())
         cm.addSeparator()
+        a_fit = cm.addAction("🎚 声が映像に収まらないとき、自動でそろえる")
+        a_fit.setCheckable(True)
+        a_fit.setChecked(self.settings.value("plan/fit", True, type=bool))
+        a_fit.toggled.connect(lambda on: self.settings.setValue("plan/fit", bool(on)))
         cm.addAction("📂 素材の zip を開く（展開して素材にする）", lambda *_: self.open_material_zip())
         cm.addAction("❓ 使い方", lambda *_: self.consult_help())
         cl.setMenu(cm)
@@ -603,6 +608,9 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         a = m.addAction("📋 今すぐおさらいチェック")
         a.triggered.connect(lambda *_: self.review_check(manual=True))
+        m.addSeparator()
+        a = m.addAction("📦 投稿パックを作る（書き出した動画をまとめる）")
+        a.triggered.connect(lambda *_: self.make_post_pack())
         a = m.addAction("🚀 グラフィック機能が使えるか調べる")
         a.triggered.connect(lambda *_: self.test_gpu())
         exm.setMenu(m)
@@ -612,6 +620,8 @@ class MainWindow(QMainWindow):
         # ③ 投稿
         step("③ 投稿")
         btn("🖼 サムネイル", self.open_thumbnail, "YouTube 用のサムネイル画像（1280×720）を作る")
+        tb.addWidget(QLabel(" "))
+        btn("🎨 かざり窓へ", self.send_to_kazari, "今の場面の絵・立ち絵・文字を、かざり窓（サムネイル作りのソフト）で開く")
         tb.addWidget(QLabel(" "))
         btn("📝 投稿の準備", self.open_post, "タイトル・概要欄・チャプター・字幕ファイルを作る")
         tb.addWidget(QLabel(" "))
@@ -732,6 +742,14 @@ class MainWindow(QMainWindow):
         f.addRow("表示する長さ", self.clip_img_len)
         f.addRow("使う長さ", self.clip_len)
         f.addRow("元の音の大きさ", self.clip_vol_row)
+        self.clip_speed = QDoubleSpinBox()
+        self.clip_speed.setRange(0.25, 2.0)
+        self.clip_speed.setSingleStep(0.05)
+        self.clip_speed.setDecimals(2)
+        self.clip_speed.setSuffix(" 倍")
+        self.clip_speed.setToolTip("1 より小さいとゆっくり、大きいと速くなります（音も同じ速さ）")
+        self.clip_speed.valueChanged.connect(self.on_clip_edit)
+        f.addRow("再生の速さ", self.clip_speed)
         self.clip_duck = QCheckBox("声が出ている間は、映像の音を小さくする（全部の映像）")
         self.clip_duck.setToolTip("ゲーム実況などで、映像の音を残したまま声を聞きやすくする")
         self.clip_duck.toggled.connect(self.on_clip_duck)
@@ -1175,6 +1193,8 @@ class MainWindow(QMainWindow):
                 self.clip_form.setRowVisible(self.clip_img_len, img)
                 self.clip_form.setRowVisible(self.clip_vol_row, not img)
                 self.clip_form.setRowVisible(self.clip_duck, not img)
+                self.clip_form.setRowVisible(self.clip_speed, not img)
+                self.clip_speed.setValue(c.speed)
                 self.clip_duck.blockSignals(True)
                 self.clip_duck.setChecked(self.proj.duck_clips)
                 self.clip_duck.blockSignals(False)
@@ -1342,10 +1362,10 @@ class MainWindow(QMainWindow):
         if projects:
             self.open_project(projects[0])
             return
-        if row == "chara":            # 立ち絵の行に画像を落とした
+        if row == "chara":            # 立ち絵の行に画像を落とした → かんたん登録
             imgs = [f for f in files if ext(f) in IMAGE_EXT]
             if imgs:
-                self.add_cast(imgs[0], imgs[1] if len(imgs) > 1 else None)
+                self.quick_register(imgs)
                 files = [f for f in files if f not in imgs]
         clips = [f for f in files if ext(f) in VIDEO_EXT | IMAGE_EXT]
         voices = [f for f in files if ext(f) in VOICE_EXT]
@@ -1485,32 +1505,118 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def import_srt(self, files, offset=0.0):
-        """字幕ファイル（.srt）をテロップとして入れる。そらみ窓の「〇〇_テロップ.srt」「〇〇_字幕.srt」など。"""
-        names = "\n".join(os.path.basename(f) for f in files)
-        ans = QMessageBox.question(self, APP_NAME, "字幕ファイルがあります。テロップとして入れますか？\n\n" + names)
-        if ans != QMessageBox.StandardButton.Yes:
-            return
-        rows = []
+        """字幕ファイル（.srt）を入れる。テロップとして入れるか、ずんだもんたちの声にするかを選ぶ。
+        そらみ窓の「〇〇_テロップ.srt」（見出し）「〇〇_字幕.srt」（説明）など。"""
+        from .srtvoice import SrtVoiceDialog
+        from .voicevox import speakers
+        parsed = []
         for f in files:
             try:
                 items = parse_srt(f)
             except (OSError, ValueError) as exc:
                 QMessageBox.warning(self, APP_NAME, f"字幕ファイルを読めませんでした：{os.path.basename(f)}\n\n{exc}")
                 continue
-            small = "テロップ" not in os.path.basename(f)          # 「字幕」はテロップより小さめに
-            rows += [(s, e, text, small) for s, e, text in items]
-        if not rows:
+            parsed.append((f, items, "テロップ" in os.path.basename(f)))
+        if not parsed:
+            return
+        try:
+            styles = speakers()
+        except Exception:  # noqa: BLE001  VOICEVOX が動いていない
+            styles = []
+        d = SrtVoiceDialog(self, "\n".join(os.path.basename(f) for f, _, _ in parsed),
+                           sum(len(i) for _, i, _ in parsed), styles, self.proj.casts)
+        if d.exec() != QDialog.DialogCode.Accepted or not d.choice:
             return
         self.push_undo()
         st = self._telop_style()
-        for s, e, text, small in rows:
-            kw = dict(st)
-            if small:
-                kw.update(size=max(32, int(kw["size"] * 0.7)), position="bottom")
-            self.proj.telops.append(Telop(text=text, start=round(offset + s, 2), end=round(offset + e, 2), **kw))
+        n_tel = 0
+        voice_rows = []
+        for f, items, heading in parsed:
+            as_voice = d.choice == "voice" and not (heading and d.keep_tel.isChecked() and len(parsed) > 1)
+            if as_voice:
+                voice_rows += items
+                continue
+            for s, e, text in items:
+                kw = dict(st)
+                if heading:                               # 見出しは上に大きく
+                    kw.update(position="top", size=max(kw["size"], 72))
+                else:                                     # 「字幕」はテロップより小さめに
+                    kw.update(size=max(32, int(kw["size"] * 0.7)), position="bottom")
+                self.proj.telops.append(Telop(text=text, start=round(offset + s, 2), end=round(offset + e, 2), **kw))
+                n_tel += 1
+        n_voice, err = 0, ""
+        if voice_rows:
+            n_voice, err = self._srt_to_voices(sorted(voice_rows), offset, d.speakers(), st)
         self.proj.telops.sort(key=lambda x: x.start)
         self.after_change()
-        self.statusBar().showMessage(f"字幕ファイルから {len(rows)} 個のテロップを入れました", 6000)
+        msg = []
+        if n_voice:
+            msg.append(f"声 {n_voice} 個")
+        if n_tel:
+            msg.append(f"テロップ {n_tel} 個")
+        if msg:
+            self.flash_hint("字幕ファイルから " + "・".join(msg) + " を入れました")
+        if err:
+            QMessageBox.warning(self, APP_NAME, err)
+
+    def pick_srt(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "字幕ファイルを選ぶ", self._last_dir("clip"), "字幕 (*.srt)")
+        if files:
+            self.import_srt(files, 0.0)
+
+    def _srt_to_voices(self, rows, offset, who, style=None):
+        """字幕を順番に読み上げる。字幕の時間に入りきらないときは、少し速く読む"""
+        from PySide6.QtWidgets import QProgressDialog
+        from .busy import call
+        from .plan import faster_wav
+        from .voicevox import safe_name, synthesize, wav_length
+        for name, sid, label in who:                      # 話す人のキャラを用意
+            c = self.proj.cast_by_name(name)
+            if c is None:
+                c = self._new_cast(name, sid, label)
+            elif c.style_id < 0:
+                c.style_id, c.style_label = sid, label
+        speed = float(self.settings.value("script/speed", 1.1))
+        vd = self.voice_dir()
+        os.makedirs(vd, exist_ok=True)
+        prog = QProgressDialog("字幕を声にしています…", "やめる", 0, len(rows), self)
+        prog.setWindowTitle(APP_NAME)
+        prog.setWindowModality(Qt.WindowModality.WindowModal)
+        prog.setMinimumDuration(0)
+        n, err = 0, ""
+        stamp = time.strftime("%H%M%S")
+        for i, (s, e, text) in enumerate(rows):
+            if prog.wasCanceled():
+                break
+            prog.setValue(i)
+            prog.setLabelText(f"{i + 1} / {len(rows)}：{text[:24]}")
+            QApplication.processEvents()
+            name, sid, _ = who[i % len(who)]
+            say = text.replace("\n", "")
+            try:
+                wav = call(synthesize, say, sid, speed)
+            except Exception as ex:  # noqa: BLE001
+                err = f"VOICEVOX につながりませんでした。起動しているか確かめてください。\n{ex}"
+                break
+            path = os.path.join(vd, f"{stamp}_{i + 1:03d}_srt_{safe_name(name, 10)}_{safe_name(say)}.wav")
+            with open(path, "wb") as f:
+                f.write(wav)
+            L = wav_length(path) or 1.0
+            room = (e - s) - 0.1
+            if L > room > 0.5:                            # 字幕の時間に収まるよう、1.25 倍まで速く
+                fp = faster_wav(path, min(1.25, L / room))
+                if fp:
+                    path, L = fp, wav_length(fp) or L / min(1.25, L / room)
+            v = Voice(path, start=round(offset + s, 2), length=L, text=text, cast=name)
+            self.proj.voices.append(v)
+            t = self._telop_for_voice(v)
+            if style:                                     # 見出しの見た目は引きつがない
+                for k in ("position", "size", "box", "dx", "dy"):
+                    if k in style:
+                        setattr(t, k, style[k])
+            n += 1
+        prog.close()
+        return n, err
 
     def add_telop(self, at=None):
         if isinstance(at, bool):
@@ -1547,6 +1653,31 @@ class MainWindow(QMainWindow):
     # ================================================================
     # 立ち絵
     # ================================================================
+    def quick_register(self, files=None, chara="", use_now=True):
+        """立ち絵のかんたん登録（画像を落とすだけ）。登録したら、今の動画のキャラにも付ける"""
+        from .quickreg import QuickRegisterDialog
+        if not isinstance(files, list) or not files:
+            files, _ = QFileDialog.getOpenFileNames(self, "立ち絵の画像を選ぶ（何枚でも）", self._last_dir("chara"),
+                                                    IMAGE_FILTER)
+            if not files:
+                return []
+        self._remember_dir("chara", files[0])
+        d = QuickRegisterDialog(self, files, chara=chara, use_now=use_now)
+        if d.exec() != QDialog.DialogCode.Accepted or not d.entries:
+            return []
+        if d.use_now.isChecked():
+            self.push_undo()
+            last = None
+            for e in d.entries:
+                c = self.proj.cast_by_name(e["chara"]) or self._new_cast(e["chara"], use_library=False)
+                self._apply_entry(c, e)
+                last = c
+            self.after_change()
+            if last is not None:
+                self.select("chara", self.proj.casts.index(last))
+        self.flash_hint(f"立ち絵を {len(d.entries)} 個登録しました。次からは、台本の名前が同じなら自動で付きます")
+        return d.entries
+
     def add_cast(self, path=None, path_open=None, name=None):
         """キャラ（話す人）を追加。登録した立ち絵から選ぶ"""
         if isinstance(path, bool):
@@ -1615,6 +1746,12 @@ class MainWindow(QMainWindow):
 
     # ---- 段の「＋」 ----
     def on_row_add(self, row, gpos):
+        if row == "chara":
+            m = QMenu(self)
+            m.addAction("📚 登録した立ち絵から選ぶ", lambda *_: self.add_cast())
+            m.addAction("📥 画像を選んで、かんたん登録", lambda *_: self.quick_register())
+            m.exec(gpos)
+            return
         if row == "clip":
             self.add_clips()
         elif row == "voice":
@@ -1627,6 +1764,90 @@ class MainWindow(QMainWindow):
             self.add_cast()
         elif row == "bgm":
             self.choose_bgm()
+
+    # ---- 投稿パック ----
+    def make_post_pack(self, video=None):
+        from .pack import find_thumb, make_pack
+        P = self.proj
+        if not isinstance(video, str):
+            video = P.post.get("video_file", "")
+        if not video or not os.path.exists(video):
+            video, _ = QFileDialog.getOpenFileName(self, "書き出した動画を選ぶ", self.settings.value(
+                "dir/export", os.path.expanduser("~")), "動画 (*.mp4)")
+            if not video:
+                return
+        title = (P.post.get("title") or "").strip()
+        if not title:
+            title, ok = QInputDialog.getText(self, APP_NAME, "動画のタイトル（「投稿の準備」でも決められます）：",
+                                             text=os.path.splitext(os.path.basename(video))[0])
+            if not ok:
+                return
+            P.post["title"] = title
+        thumb = find_thumb(P, os.path.getmtime(video) - 3 * 86400)
+        if not thumb:
+            ans = QMessageBox.question(self, APP_NAME, "サムネイル画像が見つかりませんでした。\n"
+                                       "画像を選びますか？（「いいえ」なら、サムネイルなしでまとめます）")
+            if ans == QMessageBox.StandardButton.Yes:
+                thumb, _ = QFileDialog.getOpenFileName(self, "サムネイル画像を選ぶ", os.path.dirname(video),
+                                                       "画像 (*.jpg *.jpeg *.png)")
+        try:
+            folder, has_thumb = make_pack(P, video, title, P.post, thumb or "")
+        except OSError as e:
+            QMessageBox.warning(self, APP_NAME, f"投稿パックを作れませんでした：{e}")
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setText("📦 投稿パックができました。\n\n" + folder + "\n\n"
+                    "動画・" + ("サムネイル・" if has_thumb else "") + "タイトル・概要欄・チャプター・字幕・"
+                    "上げ方の説明が入っています。「YouTubeへの上げ方.txt」の順にやれば投稿できます。")
+        b_open = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
+        b_yt = box.addButton("YouTube Studio を開く", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_open:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(folder))
+        elif box.clickedButton() is b_yt:
+            QDesktopServices.openUrl(QUrl("https://studio.youtube.com"))
+
+    # ---- かざり窓へ渡す ----
+    def send_to_kazari(self):
+        from .kazari import KAZARI_DIR, KAZARI_URL, kazari_exe, make_kazari, open_in_kazari
+        P = self.proj
+        if not P.clips:
+            QMessageBox.information(self, APP_NAME, "先に動画や画像を入れてください。")
+            return
+        self.engine.pause()
+        default = P.post.get("thumb_text") or P.post.get("subject") or (P.chapters[0].title if P.chapters else "")
+        text, ok = QInputDialog.getMultiLineText(
+            self, APP_NAME, "赤い線の場面の絵と立ち絵を、かざり窓に送ります。\n"
+            "サムネイルに入れる文字（2 行くらいが見やすいです）：", default)
+        if not ok:
+            return
+        P.post["thumb_text"] = text
+        name = os.path.splitext(os.path.basename(self.path))[0] if self.path else "動画"
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            path, has_bg = make_kazari(P, self.engine.t, text.strip(), name)
+        except OSError as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, APP_NAME, f"作れませんでした：{e}")
+            return
+        QApplication.restoreOverrideCursor()
+        if open_in_kazari(path):
+            self.flash_hint("かざり窓で開きました。仕上げてから、かざり窓で書き出してください")
+            return
+        box = QMessageBox(self)
+        box.setWindowTitle(APP_NAME)
+        box.setText("かざり窓が入っていないようです。\n\n"
+                    "かざり窓を入れると、このファイルをそのまま開けます：\n" + path)
+        b_get = box.addButton("かざり窓を入手する", QMessageBox.ButtonRole.ActionRole)
+        b_dir = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is b_get:
+            QDesktopServices.openUrl(QUrl(KAZARI_URL))
+        elif box.clickedButton() is b_dir:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(KAZARI_DIR))
 
     # ---- 最後に入れる映像（毎回同じしめくくりの映像） ----
     def _outro(self):
@@ -1898,41 +2119,19 @@ class MainWindow(QMainWindow):
         c.blink, c.blink_every = e.get("blink", True), e.get("blink_every", 4.0)
 
     def make_rig(self):
-        from .rig import RIG_ROOT, RigDialog, make_frames
+        from .rig import build_rig
         c = self.cur()
         if not isinstance(c, Cast):
             return
         if not c.path:
             QMessageBox.information(self, APP_NAME, "先に「口を閉じた絵」を選んでください。")
             return
-        d = RigDialog(self, c)
-        if d.exec() != QDialog.DialogCode.Accepted:
+        r = build_rig(self, c.path, c.rig, c.blink, c.blink_every)
+        if r is None:
             return
-        out = os.path.join(RIG_ROOT, new_uid())
-        from PySide6.QtWidgets import QProgressDialog
-        prog = QProgressDialog("口パク・まばたきの絵を作っています…", None, 0, 9, self)
-        prog.setWindowTitle(APP_NAME)
-        prog.setWindowModality(Qt.WindowModality.WindowModal)
-        prog.setMinimumDuration(0)
-        prog.setValue(0)
-        QApplication.processEvents()
-
-        def step(n):
-            prog.setValue(n)
-            QApplication.processEvents()   # 画面が「応答なし」にならないように
-
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            make_frames(c.path, d.result_rects, out, d.result_color, progress=step)
-        except Exception as ex:
-            QMessageBox.warning(self, APP_NAME, f"作れませんでした：\n{ex}")
-            return
-        finally:
-            QApplication.restoreOverrideCursor()
-            prog.close()
         self.push_undo()
-        c.rig, c.rig_dir = d.result_rects, out
-        c.blink, c.blink_every = d.blink.isChecked(), d.every.value()
+        c.rig, c.rig_dir = r["rig"], r["rig_dir"]
+        c.blink, c.blink_every = r["blink"], r["blink_every"]
         if c.lib_id:   # 登録した立ち絵にも覚えておく（次から作り直さなくてよい）
             from .library import update
             update(c.lib_id, rig=c.rig, rig_dir=c.rig_dir, blink=c.blink, blink_every=c.blink_every)
@@ -2419,7 +2618,7 @@ class MainWindow(QMainWindow):
         c = P.clips[idx]
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            regs = motion_regions(c.path, c.in_s, c.length)
+            regs = motion_regions(c.path, c.in_s, c.out_s - c.in_s)
         finally:
             QApplication.restoreOverrideCursor()
         if not regs:
@@ -2647,7 +2846,7 @@ class MainWindow(QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         mode, noise, min_dur, pad = dlg.values()
-        args = detect_args(c.path, c.in_s, c.length, mode, noise, min_dur)
+        args = detect_args(c.path, c.in_s, c.out_s - c.in_s, mode, noise, min_dur)
         prog = QProgressDialog("いらない所を探しています…", "中止", 0, 1000, self)
         prog.setWindowTitle(APP_NAME)
         prog.setWindowModality(Qt.WindowModality.WindowModal)
@@ -2870,7 +3069,7 @@ class MainWindow(QMainWindow):
             n.out_s = c.length - local
             c.out_s = local
         else:
-            cut = c.in_s + local
+            cut = c.in_s + local * c.speed
             c.out_s, n.in_s = cut, cut
         P.clips.insert(i + 1, n)
         self.select("clip", i + 1)
@@ -3020,6 +3219,7 @@ class MainWindow(QMainWindow):
             c.in_s = min(self.clip_in.value(), c.src_duration - 0.1)
             c.out_s = min(c.src_duration, max(self.clip_out.value(), c.in_s + 0.1))
             c.volume = self.clip_vol.value() / 100
+            c.speed = round(self.clip_speed.value(), 3)
         self.after_change()
 
     # ---- 読み方の辞書・声の作り直し ----
@@ -3436,11 +3636,17 @@ class MainWindow(QMainWindow):
             box = QMessageBox(self)
             box.setWindowTitle(APP_NAME)
             box.setText(f"動画ができました！（{took // 60}分{took % 60:02d}秒かかりました）\n{out}")
+            if P is self.proj:
+                self.proj.post["video_file"] = out
+                self.dirty = True
+            pack_btn = box.addButton("📦 投稿パックを作る", QMessageBox.ButtonRole.ActionRole)
             open_btn = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
             play_btn = box.addButton("再生する", QMessageBox.ButtonRole.ActionRole)
             box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
             box.exec()
-            if box.clickedButton() == open_btn:
+            if box.clickedButton() == pack_btn:
+                self.make_post_pack(out)
+            elif box.clickedButton() == open_btn:
                 subprocess.Popen(["xdg-open", os.path.dirname(out)])
             elif box.clickedButton() == play_btn:
                 subprocess.Popen(["xdg-open", out])

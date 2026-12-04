@@ -119,19 +119,33 @@ def build_command(proj: Project, out_path: str, workdir: str,
     pairs = []
     for i, c in enumerate(proj.clips):
         L = c.length
+        sp = max(0.25, c.speed) if c.kind == "video" else 1.0
         if c.kind == "image":
             args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(L), "-i", c.path]
         else:
-            args += ["-ss", _f(c.in_s), "-t", _f(L), "-i", c.path]
+            args += ["-ss", _f(c.in_s), "-t", _f(c.out_s - c.in_s), "-i", c.path]
         idx = n_in
         n_in += 1
+        slow = f"setpts=(PTS-STARTPTS)/{sp:.4f}," if abs(sp - 1) > 1e-3 else ""
         fc.append(
-            f"[{idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+            f"[{idx}:v]{slow}scale={W}:{H}:force_original_aspect_ratio=decrease,"
             f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS},format=yuv420p,"
             f"tpad=stop_mode=clone:stop_duration=1,trim=duration={_f(L)},setpts=PTS-STARTPTS[v{i}]"
         )
         if c.kind == "video" and c.has_audio:
-            fc.append(f"[{idx}:a]{AFMT},volume={c.volume:.2f},apad,atrim=duration={_f(L)},asetpts=PTS-STARTPTS[a{i}]")
+            tempo = ""
+            if abs(sp - 1) > 1e-3:      # 音も同じ速さに（atempo は 0.5〜2 ずつ）
+                t, parts = sp, []
+                while t < 0.5:
+                    parts.append("atempo=0.5")
+                    t /= 0.5
+                while t > 2.0:
+                    parts.append("atempo=2.0")
+                    t /= 2.0
+                parts.append(f"atempo={t:.4f}")
+                tempo = ",".join(parts) + ","
+            fc.append(f"[{idx}:a]{AFMT},{tempo}volume={c.volume:.2f},apad,atrim=duration={_f(L)},"
+                      f"asetpts=PTS-STARTPTS[a{i}]")
         else:
             fc.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={_f(L)}[a{i}]")
         pairs.append(f"[v{i}][a{i}]")

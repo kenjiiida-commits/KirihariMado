@@ -21,10 +21,13 @@ class Clip:
     has_audio: bool = False
     volume: float = 1.0          # 素材の音の大きさ（0〜2）
     uid: str = field(default_factory=new_uid)
+    speed: float = 1.0           # 再生の速さ（0.5〜2。1 より小さいとゆっくり）
 
     @property
     def length(self) -> float:
-        return max(0.05, self.out_s - self.in_s)
+        """タイムラインの上での長さ（速さを変えると変わる）"""
+        sp = self.speed if self.kind == "video" else 1.0
+        return max(0.05, (self.out_s - self.in_s) / max(0.25, sp))
 
 
 @dataclass

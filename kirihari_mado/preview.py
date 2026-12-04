@@ -64,6 +64,10 @@ class MediaSlot(QObject):
             if abs(cur - pos_s) > 0.02:
                 self.player.setPosition(int(pos_s * 1000))
 
+    def set_rate(self, r):
+        if abs(self.player.playbackRate() - r) > 1e-3:
+            self.player.setPlaybackRate(r)
+
     def pause(self):
         self.pending = None
         if self.player.playbackState() == QMediaPlayer.PlaybackState.PlayingState:
@@ -455,7 +459,9 @@ class Engine(QObject):
                 self.view.video.show()
                 self.vslot.set_volume(c.volume if c.has_audio else 0.0)
                 src = self.proxy.get(c.path) if self.proxy is not None else c.path
-                self.vslot.sync(src, c.in_s + max(0.0, local), play and not beyond)
+                sp = max(0.25, c.speed) if c.kind == "video" else 1.0
+                self.vslot.set_rate(sp)
+                self.vslot.sync(src, c.in_s + max(0.0, local) * sp, play and not beyond)
 
         # ズーム
         z, zx, zy = 1.0, 0.5, 0.5

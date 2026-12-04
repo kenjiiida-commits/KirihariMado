@@ -460,6 +460,7 @@ class ThumbnailDialog(QDialog):
             img.save(out, "JPG", q)
             if os.path.getsize(out) < 2_000_000:
                 break
+        self.win.proj.post["thumb_file"] = out    # 投稿パックで使う
         self.commit()
         QMessageBox.information(self, "サムネイル", f"保存しました！\n{out}\n\nYouTube Studio の「サムネイルをアップロード」で使えます。")
 

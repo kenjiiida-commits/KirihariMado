@@ -120,6 +120,19 @@ class RegisterDialog(QDialog):
         f.addRow("絵の名前", self.label)
         f.addRow("口を閉じた絵", r1)
         f.addRow("口を開けた絵", r2)
+        self.rig = dict((k, entry[k]) for k in ("rig", "rig_dir", "blink", "blink_every")
+                        if entry and entry.get(k) not in (None, "", {})) if entry else {}
+        r3 = QHBoxLayout()
+        self.rig_lab = QLabel()
+        r3.addWidget(self.rig_lab, 1)
+        b4 = QPushButton("👄 作る")
+        b4.setToolTip("口を閉じた絵の、目と口をマウスで囲むと、口パクとまばたきの絵を自動で作ります")
+        b4.clicked.connect(lambda *_: self.make_rig())
+        r3.addWidget(b4)
+        b5 = QPushButton("なし")
+        b5.clicked.connect(lambda *_: (setattr(self, "rig", {}), self.show_paths()))
+        r3.addWidget(b5)
+        f.addRow("目と口パク", r3)
         f.addRow("クレジット", self.credit)
         f.addRow("入手先の URL", self.url)
         lay.addLayout(f)
@@ -138,7 +151,20 @@ class RegisterDialog(QDialog):
         self.resize(560, 0)
         self.show_paths()
 
+    def make_rig(self):
+        from .rig import build_rig
+        if not self.path:
+            QMessageBox.information(self, "立ち絵の登録", "先に「口を閉じた絵」を選んでください。")
+            return
+        r = build_rig(self, self.path, self.rig.get("rig"), self.rig.get("blink", True),
+                      self.rig.get("blink_every", 4.0))
+        if r is not None:
+            self.rig = r
+            self.show_paths()
+
     def show_paths(self):
+        self.rig_lab.setText("✅ 1 枚の絵から作った口パク・まばたきあり" if self.rig.get("rig_dir")
+                             else "（なし：口を開けた絵があれば、それで口パク）")
         self.p1.setText(os.path.basename(self.path) if self.path else "（まだ選んでいません）")
         self.p2.setText(os.path.basename(self.path_open) if self.path_open else "（なし：ぴょこぴょこ動きます）")
 
@@ -171,12 +197,17 @@ class RegisterDialog(QDialog):
                   credit=self.credit.text().strip(), url=self.url.text().strip())
         if self.entry is None:
             self.result_entry = add(path=self.path, path_open=self.path_open, **kw)
+            if self.rig:
+                update(self.result_entry["id"], **self.rig)
+                self.result_entry.update(self.rig)
         else:
             eid = self.entry["id"]
             if self.path != self.entry["path"]:
                 kw["path"] = _copy_in(self.path, eid, "close")
             if self.path_open != self.entry["path_open"]:
                 kw["path_open"] = _copy_in(self.path_open, eid, "open") if self.path_open else ""
+            kw.update(rig=self.rig.get("rig", {}), rig_dir=self.rig.get("rig_dir", ""),
+                      blink=self.rig.get("blink", True), blink_every=self.rig.get("blink_every", 4.0))
             update(eid, **kw)
             self.result_entry = dict(self.entry, **kw)
         self.accept()
@@ -194,7 +225,8 @@ class LibraryDialog(QDialog):
         self.resize(760, 560)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("使いたい立ち絵を選んでください。台本の「名前：」とキャラ名が同じなら、"
-                             "次からは自動で付きます。"))
+                             "次からは自動で付きます。\n新しい立ち絵は、画像をこの画面にドラッグするだけで登録できます。"))
+        self.setAcceptDrops(True)
         self.list = QListWidget()
         # 縦に並べる表示（アイコンを並べる表示は、環境によって画面が固まることがあるため）
         self.list.setViewMode(QListWidget.ViewMode.ListMode)
@@ -207,9 +239,14 @@ class LibraryDialog(QDialog):
         self.info.setWordWrap(True)
         lay.addWidget(self.info)
         row = QHBoxLayout()
-        for text, slot in (("＋ 新しく登録", self.register), ("✏ 直す", self.edit), ("🗑 登録から消す", self.delete)):
+        quick = QPushButton("📥 かんたん登録")
+        quick.setToolTip("画像を選ぶだけで登録（背景も自動で消します）。この画面に画像をドラッグしても登録できます")
+        quick.setStyleSheet("QPushButton{font-weight:bold; padding:6px 12px;}")
+        quick.clicked.connect(lambda *_: self.quick())
+        row.addWidget(quick)
+        for text, slot in (("＋ くわしく登録", self.register), ("✏ 直す", self.edit), ("🗑 登録から消す", self.delete)):
             b = QPushButton(text)
-            b.clicked.connect(slot)
+            b.clicked.connect(lambda *_, f=slot: f())
             row.addWidget(b)
         row.addStretch()
         self.use_btn = QPushButton("このキャラに使う" if for_cast is not None else "キャラとして追加")
@@ -253,8 +290,32 @@ class LibraryDialog(QDialog):
         self.use_btn.setEnabled(e is not None)
         if e:
             cr = credit_text(e) or "（クレジット未記入）"
-            self.info.setText(f"キャラ名：{e['chara']}　／　口パク：{'あり' if e.get('path_open') else 'なし'}\n"
+            self.info.setText(f"キャラ名：{e['chara']}　／　口パク：{'目と口パク（1枚の絵から）' if e.get('rig_dir') else ('あり' if e.get('path_open') else 'なし')}\n"
                               f"クレジット：{cr}")
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        files = [u.toLocalFile() for u in e.mimeData().urls()
+                 if u.toLocalFile().lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))]
+        if files:
+            self.quick(files)
+
+    def quick(self, files=None):
+        from .quickreg import QuickRegisterDialog
+        if not files:
+            from .main import IMAGE_FILTER
+            files, _ = QFileDialog.getOpenFileNames(self, "立ち絵の画像を選ぶ（何枚でも）",
+                                                    self.win._last_dir("chara"), IMAGE_FILTER)
+            if not files:
+                return
+        chara = self.for_cast.name if self.for_cast is not None else ""
+        d = QuickRegisterDialog(self.win, files, chara=chara, use_now=False)
+        d.use_now.setVisible(False)          # 使うかどうかは、この画面で選ぶ
+        if d.exec() == QDialog.DialogCode.Accepted and d.entries:
+            self.reload(d.entries[-1]["id"])
 
     def register(self):
         chara = self.for_cast.name if self.for_cast is not None else ""

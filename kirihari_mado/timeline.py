@@ -365,14 +365,14 @@ class Timeline(QWidget):
             self._peaks[k] = max(env) or 1.0
         return self._peaks[k]
 
-    def _paint_wave(self, p, env, rect, src0, vis, color, mirror=True):
+    def _paint_wave(self, p, env, rect, src0, vis, color, mirror=True, speed=1.0):
         peak = self._peak(env)
         p.setPen(QPen(color, 1.6))
         mid = rect.center().y()
         x0 = int(max(rect.left(), vis.left()))
         x1 = int(min(rect.right(), vis.right()))
         for x in range(x0, x1, 2):
-            i = int((src0 + (x - rect.left()) / self.pps) * 30)
+            i = int((src0 + (x - rect.left()) / self.pps * speed) * 30)
             if 0 <= i < len(env):
                 h = min(1.0, env[i] / peak) * rect.height()
                 if h >= 1:
@@ -411,7 +411,7 @@ class Timeline(QWidget):
             x = r.left()
             while x < r.right():
                 if x + tw >= vis.left() and x <= vis.right():
-                    k = 0 if c.kind == "image" else min(len(imgs) - 1, int((c.in_s + (x - r.left()) / self.pps) / step))
+                    k = 0 if c.kind == "image" else min(len(imgs) - 1, int((c.in_s + (x - r.left()) / self.pps * c.speed) / step))
                     p.drawImage(QRectF(x, r.top(), tw, th_h), imgs[k])
                 x += tw
             p.fillRect(QRectF(r.left(), r.top(), r.width(), th_h), QColor(0, 0, 0, 40))
@@ -420,7 +420,8 @@ class Timeline(QWidget):
             p.fillRect(wr, QColor(10, 30, 60, 200))
             env = self.cache.envelope(c.path)
             if env:
-                self._paint_wave(p, env, wr.adjusted(0, 1, 0, -1), c.in_s, vis, QColor("#8fc1ff"), mirror=False)
+                self._paint_wave(p, env, wr.adjusted(0, 1, 0, -1), c.in_s, vis, QColor("#8fc1ff"), mirror=False,
+                                 speed=c.speed)
         p.restore()
 
     # ------------------------------------------------------------
@@ -556,10 +557,10 @@ class Timeline(QWidget):
                     c.out_s = round(max(0.1, L0 - dt), 2)
                 c.in_s = 0.0
             elif d["mode"] == "trim_l":
-                c.in_s = round(min(max(0.0, d["in0"] + dt), c.out_s - 0.1), 3)
+                c.in_s = round(min(max(0.0, d["in0"] + dt * c.speed), c.out_s - 0.1), 3)
             else:
                 end_t = self.snap(d["off"] + (d["out0"] - d["in0"]) + dt)
-                c.out_s = round(min(c.src_duration, max(c.in_s + 0.1, d["in0"] + end_t - d["off"])), 3)
+                c.out_s = round(min(c.src_duration, max(c.in_s + 0.1, d["in0"] + (end_t - d["off"]) * c.speed)), 3)
             self.hint.emit(f"使う長さ {fmt_time(c.length)}")
         elif kind == "voice":
             v = P.voices[idx]

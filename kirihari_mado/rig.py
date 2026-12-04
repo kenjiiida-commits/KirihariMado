@@ -385,3 +385,46 @@ class RigDialog(QDialog):
         self.anim.stop()
         self.later.stop()
         super().done(r)
+
+
+class _ImageOnly:
+    """RigDialog に渡すための、絵だけの入れもの（キャラがまだないとき用）"""
+
+    def __init__(self, path, rig=None, blink=True, blink_every=4.0):
+        self.path = path
+        self.rig = dict(rig or {})
+        self.blink = blink
+        self.blink_every = blink_every
+        self.uid = hashlib.sha1(path.encode("utf-8")).hexdigest()[:10]
+
+
+def build_rig(parent, path, rig=None, blink=True, blink_every=4.0):
+    """絵の目と口を囲んでもらい、口パク・まばたきの絵を作る。
+    できたら {"rig": 囲み, "rig_dir": 絵の場所, "blink": ..., "blink_every": ...}、やめたら None"""
+    import uuid
+    from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+    d = RigDialog(parent, _ImageOnly(path, rig, blink, blink_every))
+    if d.exec() != QDialog.DialogCode.Accepted:
+        return None
+    out = os.path.join(RIG_ROOT, uuid.uuid4().hex[:12])
+    prog = QProgressDialog("口パク・まばたきの絵を作っています…", None, 0, 9, parent)
+    prog.setWindowTitle("口パク・まばたき")
+    prog.setWindowModality(Qt.WindowModality.WindowModal)
+    prog.setMinimumDuration(0)
+    prog.setValue(0)
+    QApplication.processEvents()
+
+    def step(n):
+        prog.setValue(n)
+        QApplication.processEvents()      # 画面が「応答なし」にならないように
+
+    QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+    try:
+        make_frames(path, d.result_rects, out, d.result_color, progress=step)
+    except Exception as ex:  # noqa: BLE001
+        QMessageBox.warning(parent, "口パク・まばたき", f"作れませんでした：\n{ex}")
+        return None
+    finally:
+        QApplication.restoreOverrideCursor()
+        prog.close()
+    return {"rig": d.result_rects, "rig_dir": out, "blink": d.blink.isChecked(), "blink_every": d.every.value()}
