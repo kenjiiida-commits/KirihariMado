@@ -2238,22 +2238,24 @@ class MainWindow(QMainWindow):
                 t.color, t.outline = c.color, c.outline
         self.after_change()
 
-    def make_transparent(self, path, path_open=None, ask=True):
-        """背景が透明でなければ、透明にした PNG を作る。戻り値 (path, path_open)、やめたら None"""
+    def make_transparent(self, path, path_open=None, ask=True, parent=None):
+        """背景が透明でなければ、透明にした PNG を作る。戻り値 (path, path_open)、やめたら None
+        parent：開いている画面（その上に出す。後ろに隠れないように）"""
+        par = parent or self
         img = QImage(path)
         if img.isNull():
-            QMessageBox.warning(self, APP_NAME, "画像を読み込めませんでした。")
+            QMessageBox.warning(par, APP_NAME, "画像を読み込めませんでした。")
             return None
         if ask:
             if has_transparent_edge(img):
                 return path, path_open
             r = QMessageBox.question(
-                self, APP_NAME, "この絵は背景が透明ではありません。\n背景を自動で消して、立ち絵にしますか？\n"
+                par, APP_NAME, "この絵は背景が透明ではありません。\n背景を自動で消して、立ち絵にしますか？\n"
                 "（生成 AI で白い背景などで作った絵に向いています）",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if r != QMessageBox.StandardButton.Yes:
                 return path, path_open
-        dlg = BgRemoveDialog(self, path)
+        dlg = BgRemoveDialog(par, path)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return path, path_open
         tol, holes = dlg.settings()

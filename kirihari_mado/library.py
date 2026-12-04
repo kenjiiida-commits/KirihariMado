@@ -82,8 +82,11 @@ def credit_text(e):
 # 登録の画面
 # ---------------------------------------------------------------------
 class RegisterDialog(QDialog):
-    def __init__(self, win, entry=None, chara=""):
-        super().__init__(win)
+    def __init__(self, win, entry=None, chara="", parent=None):
+        # 親は、開いた画面（「登録した立ち絵」など）にする。メインの窓にすると、
+        # この画面が後ろに隠れて、前の画面が固まったように見えてしまう
+        super().__init__(parent or win)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.win = win
         self.entry = entry
         self.setWindowTitle("立ち絵を登録する" if entry is None else "登録した立ち絵を直す")
@@ -174,7 +177,7 @@ class RegisterDialog(QDialog):
         if not path:
             return
         self.win._remember_dir("chara", path)
-        res = self.win.make_transparent(path, None, ask=True)
+        res = self.win.make_transparent(path, None, ask=True, parent=self)
         if res is None:
             return
         setattr(self, attr, res[0])
@@ -312,21 +315,21 @@ class LibraryDialog(QDialog):
             if not files:
                 return
         chara = self.for_cast.name if self.for_cast is not None else ""
-        d = QuickRegisterDialog(self.win, files, chara=chara, use_now=False)
+        d = QuickRegisterDialog(self.win, files, chara=chara, use_now=False, parent=self)
         d.use_now.setVisible(False)          # 使うかどうかは、この画面で選ぶ
         if d.exec() == QDialog.DialogCode.Accepted and d.entries:
             self.reload(d.entries[-1]["id"])
 
     def register(self):
         chara = self.for_cast.name if self.for_cast is not None else ""
-        d = RegisterDialog(self.win, chara=chara)
+        d = RegisterDialog(self.win, chara=chara, parent=self)
         if d.exec() == QDialog.DialogCode.Accepted:
             self.reload(d.result_entry["id"])
 
     def edit(self):
         e = self.cur()
         if e:
-            d = RegisterDialog(self.win, entry=e)
+            d = RegisterDialog(self.win, entry=e, parent=self)
             if d.exec() == QDialog.DialogCode.Accepted:
                 self.reload(e["id"])
 

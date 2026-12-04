@@ -410,7 +410,7 @@ class ThumbnailDialog(QDialog):
         path, _ = QFileDialog.getOpenFileName(self, "サムネイル用の立ち絵を選ぶ", self.win._last_dir("chara"),
                                               "画像 (*.png *.webp *.jpg *.jpeg)")
         if path:
-            res = self.win.make_transparent(path, None, ask=True)
+            res = self.win.make_transparent(path, None, ask=True, parent=self)
             if res:
                 self.set_val("chara_path", res[0])
 

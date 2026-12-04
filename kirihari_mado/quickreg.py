@@ -80,8 +80,9 @@ class _Row:
 class QuickRegisterDialog(QDialog):
     """画像（1 枚でも何枚でも）を立ち絵として登録する"""
 
-    def __init__(self, win, files, chara="", use_now=True):
-        super().__init__(win)
+    def __init__(self, win, files, chara="", use_now=True, parent=None):
+        super().__init__(parent or win)
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.win = win
         self.entries = []
         self.setWindowTitle("📥 立ち絵のかんたん登録 — きりはり窓")
@@ -176,7 +177,7 @@ class QuickRegisterDialog(QDialog):
     def fine_tune(self, r):
         """背景の消し方を細かく決める（いつもの「背景を透明にする」の画面）"""
         from .main import BgRemoveDialog
-        d = BgRemoveDialog(self.win, r.path)
+        d = BgRemoveDialog(self, r.path)
         if d.exec() == QDialog.DialogCode.Accepted and d.result is not None:
             r.clean = d.result
             r.needs_bg = True
