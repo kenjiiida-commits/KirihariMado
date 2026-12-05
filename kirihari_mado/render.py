@@ -7,7 +7,8 @@ from PySide6.QtCore import Qt, QPointF, QRectF
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QImage, QPainter,
                            QPainterPath, QPen)
 
-from .analysis import ENV_RATE, envelope_sync, open_intervals
+from .analysis import ENV_RATE, envelope_sync, lip_frames
+from .looks import HOP_SIZE, Timeline, darken
 from .rig import blink_level, frame_path, mouth_levels, rig_ok
 from .model import Project, Telop
 
@@ -83,6 +84,11 @@ def telop_image(tp: Telop, W: int, H: int):
     p.end()
 
     x = (W - img_w) // 2
+    al = getattr(tp, "align", "center")
+    if al == "left":
+        x = int(W * 0.025)
+    elif al == "right":
+        x = W - img_w - int(W * 0.025)
     margin = int(H * 0.06)
     if tp.position == "top":
         y = margin
@@ -93,6 +99,26 @@ def telop_image(tp: Telop, W: int, H: int):
     x += int(W * getattr(tp, "dx", 0.0))
     y = max(0, y) + int(H * getattr(tp, "dy", 0.0))
     return img, x, y
+
+
+def bgm_segments(proj, total):
+    """BGM を [(始まり, 終わり, 曲, 音量)] に分ける（途中の切り替えを含む）"""
+    b = proj.bgm
+    marks = [(0.0, b.path, b.volume)]
+    for p in sorted(getattr(b, "parts", None) or [], key=lambda x: float(x.get("start", 0))):
+        st = max(0.0, float(p.get("start", 0)))
+        vol = float(p["volume"]) if isinstance(p.get("volume"), (int, float)) else b.volume
+        if st < 0.05:
+            marks[0] = (0.0, p.get("path", ""), vol)
+        else:
+            marks.append((st, p.get("path", ""), vol))
+    out = []
+    for i, (st, path, vol) in enumerate(marks):
+        en = marks[i + 1][0] if i + 1 < len(marks) else total
+        en = min(en, total)
+        if path and os.path.exists(path) and en - st > 0.2:
+            out.append((st, en, path, vol))
+    return out
 
 
 def _f(v: float) -> str:
@@ -186,80 +212,83 @@ def build_command(proj: Project, out_path: str, workdir: str,
                   f":d=1:s={W}x{H}:fps={FPS},format=yuv420p[vz]")
         cur = "vz"
 
-    # ---- 立ち絵（口パク）：キャストごと ----
+    # ---- 立ち絵（口パク・表情・目立たせる）：キャストごと ----
+    TL = Timeline(proj)
+    n_fr = int(total * ENV_RATE) + 1
     for ci, ch in enumerate(proj.casts):
         if not (ch.path and os.path.exists(ch.path)):
             continue
-        img = QImage(ch.path)
-        if img.isNull() or img.height() <= 0:
-            continue
         ch_h = max(2, int(H * ch.size) // 2 * 2)
-        ch_w = max(2, int(img.width() * ch_h / img.height()) // 2 * 2)
         mx = int(W * 0.02)
-        cx = {"left": mx, "center": (W - ch_w) // 2}.get(ch.position, W - ch_w - mx) + int(W * ch.dx)
-        cy = H - ch_h + int(H * ch.dy)
+        # 1 コマ（1/30 秒）ごとに「どの絵を・暗くするか・ぴょこぴょこ」を決める
+        levels = [0] * n_fr        # 口の開き 0〜2（1 枚の絵から作った口パク用）
+        opens = [False] * n_fr     # 口が開いているか（口を開けた絵・ぴょこぴょこ用）
+        for v in TL.by_cast.get(ch.uid, []):
+            env = envelope_sync(v.path)
+            s0 = int(round(v.start * ENV_RATE))
+            n = int(v.length * ENV_RATE) + 1
+            for i, x in enumerate(mouth_levels(env, ch.sens)[:n]):
+                if 0 <= s0 + i < n_fr:
+                    levels[s0 + i] = max(levels[s0 + i], x)
+            for i, x in enumerate(lip_frames(env, ch.sens)[:n]):
+                if x and 0 <= s0 + i < n_fr:
+                    opens[s0 + i] = True
+        looks = {}
+        keys = []
+        for f in range(n_fr):
+            t = f / ENV_RATE
+            lk = TL.look(ch, t)
+            looks[lk.key] = lk
+            bob = 0
+            if rig_ok(lk.rig_dir):
+                img = frame_path(lk.rig_dir, levels[f], blink_level(t, lk.blink_every if lk.blink else 0, ch.uid))
+            elif lk.path_open and os.path.exists(lk.path_open):
+                img = lk.path_open if opens[f] else lk.path
+            else:
+                img = lk.path
+                bob = 1 if opens[f] else 0
+            keys.append((img, TL.dim(ch, t), bob))
+        spans_by = {}
+        f = 0
+        while f < n_fr:
+            k = keys[f]
+            g = f
+            while g < n_fr and keys[g] == k:
+                g += 1
+            spans_by.setdefault(k, []).append((f / ENV_RATE, g / ENV_RATE))
+            f = g
         flip = ",hflip" if ch.flip else ""
-        if rig_ok(ch.rig_dir):   # 1 枚の絵から作った口パク・まばたき
-            n_fr = int(total * ENV_RATE) + 1
-            ms = [0] * n_fr
-            for v in proj.voices:
-                c = proj.cast_of_voice(v)
-                if c is None or c.uid != ch.uid:
-                    continue
-                lv = mouth_levels(envelope_sync(v.path), ch.sens)
-                s0 = int(round(v.start * ENV_RATE))
-                for i, x in enumerate(lv[:int(v.length * ENV_RATE) + 1]):
-                    if 0 <= s0 + i < n_fr:
-                        ms[s0 + i] = max(ms[s0 + i], x)
-            states = [(ms[f], blink_level(f / ENV_RATE, ch.blink_every if ch.blink else 0, ch.uid))
-                      for f in range(n_fr)]
-            spans_by = {}
-            f = 0
-            while f < n_fr:
-                st = states[f]
-                g = f
-                while g < n_fr and states[g] == st:
-                    g += 1
-                if st != (0, 0):
-                    spans_by.setdefault(st, []).append((f / ENV_RATE, g / ENV_RATE))
-                f = g
-            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", frame_path(ch.rig_dir, 0, 0)]
-            ic = n_in
+        hop = TL.hop_expr(ch)
+        hop_px = max(2, int(H * HOP_SIZE))
+        bob_px = max(2, int(H * 0.015))
+        for n_k, ((img, dim, bob), spans) in enumerate(sorted(spans_by.items(), key=lambda kv: -sum(
+                b - a for a, b in kv[1]))):
+            if not os.path.exists(img):
+                continue
+            qi = QImage(img)
+            if qi.isNull() or qi.height() <= 0:
+                continue
+            src = img
+            if dim:
+                src = os.path.join(workdir, f"dim_{ci}_{n_k}.png")
+                darken(qi).save(src, "PNG")
+            cw = max(2, int(qi.width() * ch_h / qi.height()) // 2 * 2)
+            cx = {"left": mx, "center": (W - cw) // 2}.get(ch.position, W - cw - mx) + int(W * ch.dx)
+            cy = H - ch_h + int(H * ch.dy)
+            covered = sum(b - a for a, b in spans) >= total - 0.05
+            expr = "" if covered else "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in spans)
+            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", src]
+            io = n_in
             n_in += 1
-            fc.append(f"[{ic}:v]scale={ch_w}:{ch_h}{flip},format=rgba[chc{ci}]")
-            fc.append(f"[{cur}][chc{ci}]overlay={cx}:{cy}[vch{ci}]")
-            cur = f"vch{ci}"
-            for (m, e), spans in sorted(spans_by.items()):
-                expr = "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in spans)
-                args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", frame_path(ch.rig_dir, m, e)]
-                io = n_in
-                n_in += 1
-                lab = f"r{ci}_{m}{e}"
-                fc.append(f"[{io}:v]scale={ch_w}:{ch_h}{flip},format=rgba[{lab}]")
-                fc.append(f"[{cur}][{lab}]overlay={cx}:{cy}:enable='{expr}'[v{lab}]")
-                cur = f"v{lab}"
-            continue
-        spans = open_intervals(proj, ch) if proj.voices else []
-        expr = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in spans) or "0"
-        args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path]
-        ic = n_in
-        n_in += 1
-        fc.append(f"[{ic}:v]scale={ch_w}:{ch_h}{flip},format=rgba[chc{ci}]")
-        has_open = ch.path_open and os.path.exists(ch.path_open)
-        if has_open:
-            fc.append(f"[{cur}][chc{ci}]overlay={cx}:{cy}[vch{ci}]")
-            cur = f"vch{ci}"
-            if spans:
-                args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", ch.path_open]
-                io = n_in
-                n_in += 1
-                fc.append(f"[{io}:v]scale={ch_w}:{ch_h}{flip},format=rgba[cho{ci}]")
-                fc.append(f"[{cur}][cho{ci}]overlay={cx}:{cy}:enable='{expr}'[vcho{ci}]")
-                cur = f"vcho{ci}"
-        else:  # 画像 1 枚：しゃべっている間ぴょこぴょこ
-            bob = max(2, int(H * 0.015))
-            fc.append(f"[{cur}][chc{ci}]overlay=x={cx}:y='{cy}-{bob}*gt({expr},0)':eval=frame[vch{ci}]")
-            cur = f"vch{ci}"
+            lab = f"c{ci}_{n_k}"
+            fc.append(f"[{io}:v]scale={cw}:{ch_h}{flip},format=rgba[{lab}]")
+            ypos = f"{cy}" + (f"-{bob_px}" if bob else "")
+            if hop != "0":
+                ypos = f"'{ypos}-{hop_px}*({hop})'"
+            en = f":enable='{expr}'" if expr else ""
+            ev = ":eval=frame" if hop != "0" else ""
+            fc.append(f"[{cur}][{lab}]overlay=x={cx}:y={ypos}{ev}{en}[v{lab}]")
+            cur = f"v{lab}"
 
     # ---- 重ねる画像 ----
     for k, o in enumerate(proj.overlays):
@@ -306,7 +335,7 @@ def build_command(proj: Project, out_path: str, workdir: str,
         fc.append(f"[{idx}:a]{AFMT},volume={v.volume:.2f},adelay={ms}:all=1[vo{k}]")
         voice_labels.append(f"[vo{k}]")
     has_voice = bool(voice_labels)
-    duck = has_voice and proj.bgm.path and proj.bgm.duck
+    duck = has_voice and bool(bgm_segments(proj, total)) and proj.bgm.duck
     duck_clip = has_voice and getattr(proj, "duck_clips", False) and any(
         c.has_audio and c.volume > 0 for c in proj.clips)
     if has_voice:
@@ -334,20 +363,34 @@ def build_command(proj: Project, out_path: str, workdir: str,
                   f"adelay={ms}:all=1[se{k}]")
         mix.append(f"[se{k}]")
 
-    # ---- BGM ----
-    if proj.bgm.path:
-        args += ["-stream_loop", "-1", "-i", proj.bgm.path]
-        idx = n_in
-        n_in += 1
-        fade = min(proj.bgm.fade_out, total)
-        chain = f"[{idx}:a]{AFMT},volume={proj.bgm.volume:.3f},atrim=duration={_f(total)}"
-        if fade > 0:
-            chain += f",afade=t=out:st={_f(total - fade)}:d={_f(fade)}"
+    # ---- BGM（途中で曲を切り替えられる）----
+    segs = bgm_segments(proj, total)
+    if segs:
+        labs = []
+        for k, (t0, t1, path, vol) in enumerate(segs):
+            L = t1 - t0
+            args += ["-stream_loop", "-1", "-i", path]
+            idx = n_in
+            n_in += 1
+            chain = f"[{idx}:a]{AFMT},volume={vol:.3f},atrim=duration={_f(L)}"
+            if t0 > 0.01:                       # 切り替わり：ふわっと入る
+                chain += f",afade=t=in:st=0:d={_f(min(1.2, L / 3))}"
+            fo = min(proj.bgm.fade_out if t1 >= total - 0.01 else 1.2, L / 2)
+            if fo > 0:
+                chain += f",afade=t=out:st={_f(L - fo)}:d={_f(fo)}"
+            if t0 > 0.01:
+                ms = int(round(t0 * 1000))
+                chain += f",adelay={ms}:all=1"
+            fc.append(chain + f"[bg{k}]")
+            labs.append(f"[bg{k}]")
+        if len(labs) > 1:
+            fc.append(f"{''.join(labs)}amix=inputs={len(labs)}:normalize=0:duration=longest[bgm0]")
+        else:
+            fc.append(f"{labs[0]}anull[bgm0]")
         if duck:
-            fc.append(chain + "[bgm0]")
             fc.append("[bgm0][vside]sidechaincompress=threshold=0.015:ratio=6:attack=30:release=500[bgm]")
         else:
-            fc.append(chain + "[bgm]")
+            fc.append("[bgm0]anull[bgm]")
         mix.append("[bgm]")
 
     if len(mix) > 1:

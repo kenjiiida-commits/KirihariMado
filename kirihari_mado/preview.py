@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (QGraphicsItem, QGraphicsPixmapItem, QGraphicsRect
 
 from .analysis import ENV_RATE, lip_frames
 from .rig import blink_level, frame_path, mouth_levels, rig_ok
-from .render import telop_image
+from .looks import HOP_SIZE, Timeline, darken
+from .render import bgm_segments, telop_image
 
 
 class MediaSlot(QObject):
@@ -350,7 +351,8 @@ class Engine(QObject):
 
     def _telop(self, tp):
         W, H = self.view.W, self.view.H
-        key = (tp.text, tp.size, tp.color, tp.outline, tp.box, tp.position, tp.dx, tp.dy, W, H)
+        key = (tp.text, tp.size, tp.color, tp.outline, tp.box, tp.position, tp.dx, tp.dy,
+               getattr(tp, "align", "center"), W, H)
         v = self._telop_cache.get(key)
         if v is None:
             img, x, y = telop_image(tp, W, H)
@@ -389,8 +391,8 @@ class Engine(QObject):
             self._chara_cache[key] = pm
         return pm
 
-    def _chara_pm(self, path, size, flip):
-        key = (path, size, flip, self.view.H)
+    def _chara_pm(self, path, size, flip, dim=False):
+        key = (path, size, flip, self.view.H, dim)
         pm = self._chara_cache.get(key)
         if pm is None:
             pm = QPixmap(path)
@@ -398,6 +400,8 @@ class Engine(QObject):
                 pm = pm.scaledToHeight(max(2, int(self.view.H * size)), Qt.TransformationMode.SmoothTransformation)
                 if flip:
                     pm = pm.transformed(QTransform().scale(-1, 1))
+                if dim:
+                    pm = QPixmap.fromImage(darken(pm.toImage()))
             if len(self._chara_cache) > 120:
                 self._chara_cache.clear()
             self._chara_cache[key] = pm
@@ -479,25 +483,32 @@ class Engine(QObject):
         self.view.video.setTransform(tr)
         self.view.image.setTransform(tr)
 
-        # 立ち絵（キャストごと）
+        # 立ち絵（キャストごと）：表情・話している人を目立たせる
+        TL = Timeline(P)
         charas = []
         for ch in P.casts:
-            pm = self._chara_pm(ch.path, ch.size, ch.flip) if ch.path else None
-            if pm is None or pm.isNull():
+            if not ch.path:
                 continue
+            lk = TL.look(ch, t)
             dy = 0
-            if rig_ok(ch.rig_dir):
-                m, e = self.rig_state(t, ch)
-                pm = self._chara_pm(frame_path(ch.rig_dir, m, e), ch.size, ch.flip)
-                talk = False
+            if rig_ok(lk.rig_dir):
+                m, _e = self.rig_state(t, ch)
+                e = blink_level(t, lk.blink_every if lk.blink else 0, ch.uid)
+                path = frame_path(lk.rig_dir, m, e)
             else:
                 talk = self.speaking(t, ch)
-            if talk and ch.path_open:
-                po = self._chara_pm(ch.path_open, ch.size, ch.flip)
-                if not po.isNull():
-                    pm = po
-            elif talk:
-                dy = -max(2, int(H * 0.015))
+                path = lk.path
+                if talk and lk.path_open:
+                    path = lk.path_open
+                elif talk:
+                    dy = -max(2, int(H * 0.015))
+            dim = TL.dim(ch, t)
+            pm = self._chara_pm(path, ch.size, ch.flip, dim)
+            if pm is None or pm.isNull():
+                pm = self._chara_pm(ch.path, ch.size, ch.flip, dim)
+                if pm is None or pm.isNull():
+                    continue
+            dy -= int(H * HOP_SIZE * TL.hop(ch, t))
             mx = int(W * 0.02)
             x = {"left": mx, "center": (W - pm.width()) // 2}.get(ch.position, W - pm.width() - mx) + int(W * ch.dx)
             charas.append((pm, x, H - pm.height() + dy + int(H * ch.dy), ch))
@@ -525,15 +536,20 @@ class Engine(QObject):
         ses = [o for o in P.overlays if o.kind == "sound" and o.start <= t < o.end][:2] if play else []
         self._assign(self.seslots, [(o.uid, o.path, t - o.start, o.volume) for o in ses])
 
-        # BGM
+        # BGM（途中で曲を切り替えられる）
         b = P.bgm
-        if play and b.path:
-            vol = b.volume * (0.35 if (b.duck and voice is not None) else 1.0)
-            total = P.total_length()
+        total = P.total_length()
+        seg = next((x for x in bgm_segments(P, total) if x[0] <= t < x[1]), None)
+        if play and seg:
+            t0, t1, path, vol0 = seg
+            vol = vol0 * (0.35 if (b.duck and voice is not None) else 1.0)
             if b.fade_out > 0 and t > total - b.fade_out:
                 vol *= max(0.0, (total - t) / b.fade_out)
             self.bslot.set_volume(min(1.0, vol * 1.6))
-            pos = t % self._bgm_len if self._bgm_len > 0 else t
-            self.bslot.sync(b.path, pos, True, tol=0.5)
+            if self.bslot.key != path:
+                self.bslot.key = path
+                self._bgm_len = 0.0
+            pos = (t - t0) % self._bgm_len if self._bgm_len > 0 else (t - t0)
+            self.bslot.sync(path, pos, True, tol=0.5)
         else:
             self.bslot.pause()

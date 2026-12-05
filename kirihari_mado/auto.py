@@ -344,7 +344,7 @@ class AutoDialog(QDialog):
             self.params["synth"] = None
             self.accept()
             return
-        from .voicevox import SynthWorker, names_in, parse_script, speakers
+        from .voicevox import SynthWorker, line_style_id, names_in, parse_script, speakers
         text = self.edit.toPlainText()
         default = self.win.proj.casts[0].name if self.win.proj.casts else "ずんだもん"
         items = parse_script(text, default)
@@ -366,7 +366,7 @@ class AutoDialog(QDialog):
             normal = [s for s in cands if s[3] == "ノーマル"]
             sid[name] = (normal or cands or styles)[0][1]
         labels = {s[1]: s[0] for s in styles}
-        jobs = [(i, it[1], it[2], sid[it[1]]) for i, it in enumerate(items) if it[0] == "line"]
+        jobs = [(i, it[1], it[2], line_style_id(styles, sid[it[1]], it)) for i, it in enumerate(items) if it[0] == "line"]
         self._items, self._sid, self._labels, self._text = items, sid, labels, text
         self._prog = QProgressDialog("声を作っています…", "中止", 0, len(jobs), self)
         self._prog.setWindowTitle("おまかせ編集")

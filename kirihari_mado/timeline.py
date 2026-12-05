@@ -356,7 +356,8 @@ class Timeline(QWidget):
                 return f"🔍 ズーム ×{o.zoom:.1f}", COLORS["ov_zoom"]
             icon = "🔊 " if o.kind == "sound" else "🖼 "
             return icon + os.path.splitext(os.path.basename(o.path))[0], COLORS["ov_" + o.kind]
-        return os.path.basename(pr.bgm.path), COLORS["bgm"]
+        n = len(getattr(pr.bgm, "parts", None) or [])
+        return os.path.basename(pr.bgm.path) + (f"　🔀 ほか {n} か所で切り替え" if n else ""), COLORS["bgm"]
 
     # ---- サムネイルと波形 ----
     def _peak(self, env):

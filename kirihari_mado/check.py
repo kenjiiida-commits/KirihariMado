@@ -49,6 +49,9 @@ def find_issues(proj):
                         "voice", i, v.start))
     if proj.bgm.path and not os.path.exists(proj.bgm.path):
         out.append((WARN, f"BGM のファイルが見つかりません：{os.path.basename(proj.bgm.path)}", "bgm", 0, None))
+    for p in getattr(proj.bgm, "parts", None) or []:
+        if p.get("path") and not os.path.exists(p["path"]):
+            out.append((WARN, f"切り替える BGM のファイルが見つかりません：{os.path.basename(p['path'])}", "bgm", 0, None))
 
     # 2. 声の重なり
     vs = sorted(enumerate(proj.voices), key=lambda x: x[1].start)

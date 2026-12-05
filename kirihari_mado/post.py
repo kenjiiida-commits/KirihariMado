@@ -155,10 +155,16 @@ def description(proj, title, post=None):
     if chap:
         parts += ["■ 目次", chap, ""]
     credit = [f"VOICEVOX:{n}" for n in voicevox_names(proj)]
-    if proj.bgm.path:
-        from .bgmlib import credit_for
-        bc = proj.bgm.credit or credit_for(proj.bgm.path)
-        credit.append(bc or f"BGM：{os.path.splitext(os.path.basename(proj.bgm.path))[0]}（音源の名前・URLを書いてください）")
+    from .bgmlib import credit_for
+    songs = ([(proj.bgm.path, proj.bgm.credit)] if proj.bgm.path else []) + \
+        [(p.get("path", ""), p.get("credit", "")) for p in (getattr(proj.bgm, "parts", None) or []) if p.get("path")]
+    seen_bgm = set()
+    for path, cr in songs:            # 途中で切り替えた曲も、すべてクレジットに入れる
+        if path in seen_bgm:
+            continue
+        seen_bgm.add(path)
+        bc = cr or credit_for(path)
+        credit.append(bc or f"BGM：{os.path.splitext(os.path.basename(path))[0]}（音源の名前・URLを書いてください）")
     seen = set()
     for c in proj.casts:
         if not c.path:

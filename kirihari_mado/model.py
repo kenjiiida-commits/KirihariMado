@@ -40,6 +40,7 @@ class Voice:
     volume: float = 1.0
     cast: str = ""               # 話す人（キャストの名前）。空なら 1 人目
     uid: str = field(default_factory=new_uid)
+    face: str = ""               # このセリフからの表情（キャストの faces の ID。空ならふだんの絵）
 
     @property
     def end(self) -> float:
@@ -60,6 +61,7 @@ class Telop:
     dx: float = 0.0              # 左右にずらす（画面の幅に対する割合。＋で右）
     dy: float = 0.0              # 上下にずらす（画面の高さに対する割合。＋で下）
     voice_uid: str = ""          # 声とつながっている場合、その声の uid
+    align: str = "center"        # 横の置き場所 "center" / "left" / "right"
     uid: str = field(default_factory=new_uid)
 
 
@@ -70,6 +72,8 @@ class Bgm:
     fade_out: float = 2.0
     duck: bool = True            # 声が出ている間は BGM を小さくする
     credit: str = ""             # BGM のクレジット（概要欄に入る）
+    # 途中で曲を切り替える：[{"start": 秒, "path": 曲（空なら音なし）, "volume": 0〜1, "credit": ""}]
+    parts: list = field(default_factory=list)
 
 
 @dataclass
@@ -135,6 +139,7 @@ class Cast:
     blink: bool = True           # まばたきする
     blink_every: float = 4.0     # まばたきの間隔（秒）
     uid: str = field(default_factory=new_uid)
+    faces: dict = field(default_factory=dict)  # 表情：{ID: {"label", "path", "path_open", "rig_dir", ...}}
 
 
 @dataclass
@@ -183,6 +188,7 @@ class Project:
     script: str = ""             # 台本（声を作ったときの文章）
     post: dict = field(default_factory=dict)   # 投稿の準備（タイトル・紹介するもの・リンクなど）
     duck_clips: bool = False     # 声が出ている間は、映像の音（ゲームの音など）を小さくする
+    focus: bool = False          # 話している人を目立たせる（ほかのキャラを少し暗く・話し始めに跳ねる）
 
     # ---- 長さの計算 ----
     def clip_offset(self, index: int) -> float:
@@ -258,6 +264,7 @@ class Project:
             "thumb": asdict(self.thumb),
             "post": dict(self.post),
             "duck_clips": self.duck_clips,
+            "focus": self.focus,
         }
 
     @classmethod
@@ -281,6 +288,7 @@ class Project:
         p.thumb = Thumb(**d.get("thumb", {}))
         p.post = dict(d.get("post") or {}) if isinstance(d.get("post"), dict) else {}
         p.duck_clips = bool(d.get("duck_clips", False))
+        p.focus = bool(d.get("focus", False))
         return p
 
     def save(self, path: str):

@@ -77,13 +77,16 @@ def wav_length(path):
 # ---------------------------------------------------------------------
 # 台本の読み取り
 # ---------------------------------------------------------------------
-_NAME_RE = re.compile(r"^\s*([^\s:：「」]{1,12})\s*[:：]\s*(.+)$")
+_NAME_RE = re.compile(r"^\s*([^\s:：「」]{1,24})\s*[:：]\s*(.+)$")
 
 
 def parse_script(text, default_name):
-    """[("line", 名前, セリフ, 前の空行の数) / ("chapter", 見出し)]"""
+    """[("line", 名前, セリフ, 前の空行の数, 表情) / ("chapter", 見出し)]
+    「ずんだもん（おどろき）：」と書くと、名前は「ずんだもん」、表情は「おどろき」"""
+    from .looks import split_face
     items = []
     cur = default_name
+    face = ""
     blank = 0
     for raw in text.splitlines():
         line = raw.strip()
@@ -98,11 +101,19 @@ def parse_script(text, default_name):
         m = _NAME_RE.match(line)
         if m:
             cur, line = m.group(1), m.group(2).strip()
+            cur, face = split_face(cur)
         line = line.strip("「」 ")
         if line:
-            items.append(("line", cur, line, blank))
+            items.append(("line", cur, line, blank, face))
         blank = 0
     return items
+
+
+def line_style_id(styles, sid, item):
+    """表情が VOICEVOX の声の種類（ささやき・なみだめ など）なら、その種類の声で読む"""
+    from .looks import face_style
+    face = item[4] if len(item) > 4 else ""
+    return face_style(styles, sid, face) or sid
 
 
 def names_in(items):
@@ -334,7 +345,8 @@ class ScriptDialog(QDialog):
         for k, v in (("speed", self.speed.value()), ("gap", self.gap.value()), ("blank", self.blank_gap.value())):
             self.settings.setValue(f"script/{k}", v)
         sid = {n: cb.currentData() for n, cb in self.rows.items()}
-        jobs = [(i, it[1], it[2], sid.get(it[1], self.styles[0][1])) for i, it in enumerate(items) if it[0] == "line"]
+        jobs = [(i, it[1], it[2], line_style_id(self.styles, sid.get(it[1], self.styles[0][1]), it))
+                for i, it in enumerate(items) if it[0] == "line"]
         outdir = self.win.voice_dir()
         prog = QProgressDialog("声を作っています…", "中止", 0, len(jobs), self)
         prog.setWindowTitle("VOICEVOX")

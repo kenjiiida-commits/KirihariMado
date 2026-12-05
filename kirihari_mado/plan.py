@@ -99,8 +99,18 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   キャラは、登録した立ち絵の「キャラ名」と同じ名前にすると、その絵が自動で付く。同じキャラに絵が何枚かあるときは、
   `casts` に `"image": "絵の名前"`（または一覧の番号）を書くと、その絵を使う。声は「VOICEVOXの声」の名前から選ぶ。
   「いつもの設定」があれば、そのキャラの場所・大きさ・BGM に合わせると、ほかの動画とそろう。
+- **表情**：セリフを「ずんだもん（おどろき）：セリフ」と書くと、そのセリフから、登録した立ち絵の中で
+  「絵の名前」に「おどろき」が入っている同じキャラの絵になる（次にそのキャラが話すまで続く。かっこなしの行でふだんの絵にもどる）。
+  `casts` に `"faces": {"おどろき": "絵の名前" か 番号}` を書くと、どの絵を使うかを決められる。
+  かっこの中が VOICEVOX の声の種類（「ささやき」「なみだめ」など）なら、そのセリフだけ声もその種類になる。
+- `focus` … いちばん上に `"focus": true` を書くと、話していないキャラを少し暗くして、話し始めにぴょこっと跳ねさせる（掛け合い向き）。
+- `scene_titles` … いちばん上に `true`（または `{"position": "top", "align": "left", "size": 44}`）を書くと、
+  各場面の `title` を左上に「場所の名前」として出す（ツアー・旅行・解説の動画向き）。
+  場面に `"place": "表示する文字"` を書くと、その文字にする（`"place": false` でその場面は出さない）。
 - `bgm` … 素材の中の音楽ファイル、または `素材一覧.json` の「登録したBGM」の `file`（省略可）。
   雰囲気が合う曲を選んでください。`volume` は 0〜1（声の間は自動で小さくなる）
+  - 場面に `"bgm": {"file": "曲", "volume": 0.12}` を書くと、その場面から曲が切り替わる（ふわっとつながる）。
+    `"bgm": "なし"` で、その場面から音楽を止める。
 - `scenes` … 場面の並び。各場面の `title` は YouTube のチャプター（目次）になる。
   - `lines` … セリフ。「名前：セリフ」。名前を省くと前の行と同じ人。1行が長すぎないように（40字くらいまで）。
     空文字 `""` を入れると少し長い間（ま）になる。
@@ -385,10 +395,13 @@ def needed_files(plan):
 
 
 def plan_lines(plan):
-    """[(場面番号, 名前, セリフ, 前に空きがあるか)]"""
+    """[(場面番号, 名前, セリフ, 前に空きがあるか, 表情)]
+    「ずんだもん（おどろき）：」と書くと、名前は「ずんだもん」、表情は「おどろき」"""
+    from .looks import split_face
     from .voicevox import _NAME_RE
     casts = plan.get("casts") or []
     cur = casts[0]["name"] if casts else "ずんだもん"
+    face = ""
     out = []
     for si, sc in enumerate(plan["scenes"]):
         blank = 0
@@ -400,9 +413,10 @@ def plan_lines(plan):
             m = _NAME_RE.match(line)
             if m:
                 cur, line = m.group(1), m.group(2).strip()
+                cur, face = split_face(cur)
             line = line.strip("「」 ")
             if line:
-                out.append((si, cur, line, blank))
+                out.append((si, cur, line, blank, face))
             blank = 0
     return out
 
@@ -484,7 +498,7 @@ class PlanBuilder(QObject):
             v = (c.get("voice") or "").replace("(", "（").replace(")", "）")
             if v in by_label:
                 sid[c["name"]] = by_label[v]
-        for _, name, _, _ in lines:
+        for _, name, *_ in lines:
             if name in sid:
                 continue
             ex = self.win.proj.cast_by_name(name)
@@ -495,7 +509,9 @@ class PlanBuilder(QObject):
             normal = [s for s in cands if s[3] == "ノーマル"]
             sid[name] = (normal or cands or styles)[0][1]
         self.sid = sid
-        jobs = [(k, name, text, sid[name]) for k, (_, name, text, _) in enumerate(lines)]
+        from .looks import face_style
+        jobs = [(k, name, text, face_style(styles, sid[name], face) or sid[name])
+                for k, (_, name, text, _, face) in enumerate(lines)]
         self.prog = QProgressDialog("声を作っています…", "中止", 0, len(jobs), self.win)
         self.prog.setWindowTitle("編集指示から作る")
         self.prog.setWindowModality(Qt.WindowModality.WindowModal)
@@ -553,6 +569,14 @@ class PlanBuilder(QObject):
         try:
             win.push_undo()
             P.clips, P.voices, P.telops, P.chapters, P.overlays = [], [], [], [], []
+            P.bgm.parts = []
+            from .looks import add_face, find_entry
+            if "focus" in plan:      # 話している人を目立たせる
+                P.focus = bool(plan.get("focus"))
+            # 場面の名前を、場所のテロップとして出す
+            st_ = plan.get("scene_titles")
+            st_ = ({} if st_ is True else st_) if isinstance(st_, (bool, dict)) and st_ else None
+            # セリフの表情：casts の faces（{"おどろき": "絵の名前" か 番号}）
             P.script = script_text(plan)
             if "keep_video_sound" in plan:      # 映像の音（ゲームの音など）を残す
                 P.duck_clips = bool(plan.get("keep_video_sound"))
@@ -571,8 +595,11 @@ class PlanBuilder(QObject):
             labels = {s[1]: s[0] for s in getattr(self, "styles", [])}
             from . import library as _lib
             lib_items = _lib.load()
+            face_map = {c["name"]: dict(c.get("faces") or {}) for c in plan.get("casts") or []
+                        if isinstance(c, dict) and isinstance(c.get("faces"), dict)}
             for c in plan.get("casts") or []:
                 cast = P.cast_by_name(c["name"]) or win._new_cast(c["name"])
+                cast.faces = {}
                 want = c.get("image")      # 登録した立ち絵の「絵の名前」か「番号」で選ぶ
                 if want not in (None, ""):
                     hit = None
@@ -596,7 +623,7 @@ class PlanBuilder(QObject):
                 for key in ("size", "dx", "dy"):
                     if isinstance(c.get(key), (int, float)):
                         setattr(cast, key, float(c[key]))
-            for _, name, _, _ in self.lines:
+            for _, name, *_ in self.lines:
                 if P.cast_by_name(name) is None:
                     cast = win._new_cast(name)
                     if name in getattr(self, "sid", {}):
@@ -661,12 +688,17 @@ class PlanBuilder(QObject):
                 cur = s0
                 first = True
                 while k_line < len(self.lines) and self.lines[k_line][0] == si:
-                    _, name, text, bl = self.lines[k_line]
+                    _, name, text, bl, face = self.lines[k_line]
                     if bl and not first:
                         cur += blank * bl
                     if k_line in voices:
                         path, L = voices[k_line]
                         v = Voice(path, start=round(cur, 2), length=L, text=text, cast=name)
+                        if face:     # 表情：登録した立ち絵から
+                            c_ = P.cast_by_name(name)
+                            if c_ is not None:
+                                v.face = add_face(c_, find_entry(c_, face, lib_items,
+                                                                 face_map.get(name, {}).get(face)))
                         P.voices.append(v)
                         lt_ = win._telop_for_voice(v)
                         line_style(lt_)
@@ -769,6 +801,30 @@ class PlanBuilder(QObject):
                         png = os.path.join(work, f"hold_{int(time.time() * 1000)}_{len(P.clips)}.png")
                         if last_frame(last.path, last.out_s - 0.1, png):
                             P.clips.append(Clip(png, kind="image", in_s=0, out_s=round(need, 3)))
+                # 場所のテロップ（場面の名前）
+                place = sc.get("place", sc.get("title")) if st_ is not None else None
+                if place and sc.get("place") is not False:
+                    P.telops.append(Telop(text=str(place), start=round(s0, 2), end=round(s1, 2),
+                                          position=st_.get("position", "top"), size=int(st_.get("size", 44)),
+                                          color=st_.get("color", "#ffffff"), outline=st_.get("outline", "#000000"),
+                                          box=bool(st_.get("box", True)), align=st_.get("align", "left")))
+                # 場面ごとの BGM（切り替え）
+                if "bgm" in sc:
+                    sb = sc.get("bgm")
+                    if sb in (None, False, "", "なし") or (isinstance(sb, dict) and sb.get("file") in (None, "", "なし")):
+                        P.bgm.parts.append({"start": round(s0, 2), "path": "", "volume": 0.0, "credit": ""})
+                    else:
+                        fn = sb.get("file") if isinstance(sb, dict) else str(sb)
+                        p_ = self.find(fn)
+                        if p_:
+                            from .bgmlib import credit_for
+                            vol = sb.get("volume") if isinstance(sb, dict) else None
+                            P.bgm.parts.append({"start": round(s0, 2), "path": p_,
+                                                "volume": float(vol) if isinstance(vol, (int, float))
+                                                else float((plan.get("bgm") or {}).get("volume", 0.15)),
+                                                "credit": credit_for(p_)})
+                        else:
+                            missing.append(fn)
                 # テロップ（セリフ以外）
                 for tp in sc.get("telops", []) or []:
                     if not tp.get("text"):
@@ -810,6 +866,15 @@ class PlanBuilder(QObject):
             elif not P.bgm.path and win._template_on():     # 指示に BGM がなければ、いつもの BGM
                 from . import template
                 template.apply_bgm(P, template.load())
+            # 場面ごとの BGM：全体の曲がなければ、はじめに切り替える曲を全体の曲にする
+            if P.bgm.parts and not bg.get("file"):
+                first = next((x for x in P.bgm.parts if x.get("path")), None)
+                if first and (not P.bgm.path or P.bgm.parts[0]["start"] < 0.05):
+                    if P.bgm.parts[0]["start"] >= 0.05:      # はじめの場面は音なし
+                        P.bgm.parts.insert(0, {"start": 0.0, "path": "", "volume": 0.0, "credit": ""})
+                    P.bgm.path, P.bgm.credit = first["path"], first.get("credit", "")
+                    P.bgm.volume, P.bgm.duck = first["volume"], True
+            P.bgm.parts = [x for x in P.bgm.parts if x["start"] >= 0.05 or x.get("path") != P.bgm.path]
             P.telops.sort(key=lambda x: x.start)
             P.overlays.sort(key=lambda x: x.start)
         finally:
