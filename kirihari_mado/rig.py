@@ -403,6 +403,10 @@ def build_rig(parent, path, rig=None, blink=True, blink_every=4.0):
     できたら {"rig": 囲み, "rig_dir": 絵の場所, "blink": ..., "blink_every": ...}、やめたら None"""
     import uuid
     from PySide6.QtWidgets import QApplication, QMessageBox, QProgressDialog
+    if rig and rig.get("psd") and os.path.exists(rig["psd"]):
+        # PSD から作った立ち絵：PSD の画面で選び直す（戻り値に新しい "path" も入る）
+        from .psdtachie import psd_tachie
+        return psd_tachie(parent, rig["psd"], rig, blink, blink_every)
     d = RigDialog(parent, _ImageOnly(path, rig, blink, blink_every))
     if d.exec() != QDialog.DialogCode.Accepted:
         return None

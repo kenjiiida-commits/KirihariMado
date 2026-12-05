@@ -185,7 +185,8 @@ def available_assets(work):
     from . import library
     items = library.load()
     out["登録した立ち絵"] = [{"番号": i + 1, "キャラ名": e.get("chara", ""), "絵の名前": e.get("label", ""),
-                            "口パク": ("目と口パク（1枚の絵から）" if e.get("rig_dir") else
+                            "口パク": (("目と口パク（PSDから）" if (e.get("rig") or {}).get("psd") else "目と口パク（1枚の絵から）")
+                                     if e.get("rig_dir") else
                                      "口を開けた絵あり" if e.get("path_open") else "なし（ぴょこぴょこ動く）")}
                            for i, e in enumerate(items)]
     if items:

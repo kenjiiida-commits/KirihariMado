@@ -162,21 +162,42 @@ class RegisterDialog(QDialog):
         r = build_rig(self, self.path, self.rig.get("rig"), self.rig.get("blink", True),
                       self.rig.get("blink_every", 4.0))
         if r is not None:
+            if r.get("path"):           # PSD から作り直した：ふだんの顔の絵も新しくなる
+                self.path = r.pop("path")
             self.rig = r
             self.show_paths()
 
     def show_paths(self):
-        self.rig_lab.setText("✅ 1 枚の絵から作った口パク・まばたきあり" if self.rig.get("rig_dir")
+        psd = (self.rig.get("rig") or {}).get("psd")
+        self.rig_lab.setText(("✅ PSD から作った口パク・まばたきあり" if psd else
+                              "✅ 1 枚の絵から作った口パク・まばたきあり") if self.rig.get("rig_dir")
                              else "（なし：口を開けた絵があれば、それで口パク）")
         self.p1.setText(os.path.basename(self.path) if self.path else "（まだ選んでいません）")
         self.p2.setText(os.path.basename(self.path_open) if self.path_open else "（なし：ぴょこぴょこ動きます）")
 
     def pick(self, attr):
-        from .main import IMAGE_FILTER
-        path, _ = QFileDialog.getOpenFileName(self, "立ち絵の画像を選ぶ", self.win._last_dir("chara"), IMAGE_FILTER)
+        from .main import CHARA_FILTER, IMAGE_FILTER
+        path, _ = QFileDialog.getOpenFileName(self, "立ち絵の画像を選ぶ", self.win._last_dir("chara"),
+                                              CHARA_FILTER if attr == "path" else IMAGE_FILTER)
         if not path:
             return
         self.win._remember_dir("chara", path)
+        if path.lower().endswith(".psd"):
+            if attr != "path":
+                QMessageBox.information(self, "立ち絵の登録", "PSD は「口を閉じた絵」のほうで選んでください。\n"
+                                        "PSD の口のレイヤーから、口パクの絵を自動で作ります。")
+                return
+            from .psdtachie import psd_tachie
+            r = psd_tachie(self, path)
+            if r is None:
+                return
+            self.path = r.pop("path")
+            self.path_open = ""
+            self.rig = r
+            if not self.label.text().strip():
+                self.label.setText(os.path.splitext(os.path.basename(path))[0][:30])
+            self.show_paths()
+            return
         res = self.win.make_transparent(path, None, ask=True, parent=self)
         if res is None:
             return
@@ -302,20 +323,24 @@ class LibraryDialog(QDialog):
 
     def dropEvent(self, e):
         files = [u.toLocalFile() for u in e.mimeData().urls()
-                 if u.toLocalFile().lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp"))]
+                 if u.toLocalFile().lower().endswith((".png", ".jpg", ".jpeg", ".webp", ".bmp", ".psd"))]
         if files:
             self.quick(files)
 
     def quick(self, files=None):
         from .quickreg import QuickRegisterDialog
         if not files:
-            from .main import IMAGE_FILTER
-            files, _ = QFileDialog.getOpenFileNames(self, "立ち絵の画像を選ぶ（何枚でも）",
-                                                    self.win._last_dir("chara"), IMAGE_FILTER)
+            from .main import CHARA_FILTER
+            files, _ = QFileDialog.getOpenFileNames(self, "立ち絵の画像・PSD を選ぶ（何枚でも）",
+                                                    self.win._last_dir("chara"), CHARA_FILTER)
             if not files:
                 return
+        from .psdtachie import expand_psd
+        files, rigs = expand_psd(self, files)
+        if not files:
+            return
         chara = self.for_cast.name if self.for_cast is not None else ""
-        d = QuickRegisterDialog(self.win, files, chara=chara, use_now=False, parent=self)
+        d = QuickRegisterDialog(self.win, files, chara=chara, use_now=False, parent=self, rigs=rigs)
         d.use_now.setVisible(False)          # 使うかどうかは、この画面で選ぶ
         if d.exec() == QDialog.DialogCode.Accepted and d.entries:
             self.reload(d.entries[-1]["id"])

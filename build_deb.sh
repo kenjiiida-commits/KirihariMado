@@ -30,7 +30,7 @@ Homepage: https://github.com/kenjiiida-commits/KirihariMado
 Description: Simple video editor for YouTube creators
  Kirihari-mado is an easy video editor for Ubuntu, designed for
  people moving from Windows. Make lip sync and blinking from a single character image
- (just mark the eyes and mouth).
+ (just mark the eyes and mouth), or from layered PSD character files.
  BGM library: open popular free music sites, register the tracks
  you download with their credits, and pick them next time.
  Character library: register

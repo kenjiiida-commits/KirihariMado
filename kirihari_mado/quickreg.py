@@ -80,7 +80,7 @@ class _Row:
 class QuickRegisterDialog(QDialog):
     """画像（1 枚でも何枚でも）を立ち絵として登録する"""
 
-    def __init__(self, win, files, chara="", use_now=True, parent=None):
+    def __init__(self, win, files, chara="", use_now=True, parent=None, rigs=None):
         super().__init__(parent or win)
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
         self.win = win
@@ -88,6 +88,10 @@ class QuickRegisterDialog(QDialog):
         self.setWindowTitle("📥 立ち絵のかんたん登録 — きりはり窓")
         self.resize(760, 560)
         self.rows = [_Row(f) for f in files if not QImage(f).isNull()]
+        for r in self.rows:                 # PSD から作った立ち絵：口パク・まばたきはもうできている
+            if rigs and r.path in rigs:
+                r.rig = rigs[r.path]
+                r.needs_bg = False
         known = [c.name for c in win.proj.casts] + [e.get("chara", "") for e in library.load()]
         lay = QVBoxLayout(self)
         head = QLabel("<b>画像を立ち絵として登録します。</b> 背景は自動で消します。キャラ名を確かめて「登録する」を押すだけです。")
@@ -188,10 +192,17 @@ class QuickRegisterDialog(QDialog):
     def make_rig(self, r):
         from .rig import build_rig
         png = self._save_png(r, keep=True)
-        res = build_rig(self, png, (r.rig or {}).get("rig"))
+        res = build_rig(self, png, (r.rig or {}).get("rig"), (r.rig or {}).get("blink", True),
+                        (r.rig or {}).get("blink_every", 4.0))
         if res is not None:
+            if res.get("path"):            # PSD から作り直した：ふだんの顔の絵も新しくなる
+                r.path = res.pop("path")
+                r.orig = QImage(r.path)
+                r.clean = None
             r.rig = res
             self.relayout()
+            if hasattr(self, "refresh_thumbs"):
+                self.refresh_thumbs()
 
     # ---- 並べる ----
     def groups(self):

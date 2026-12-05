@@ -36,6 +36,8 @@ PROJECT_FILTER = "きりはり窓プロジェクト (*.kirihari)"
 VIDEO_FILTER = "動画・画像 (" + " ".join("*" + e for e in sorted(VIDEO_EXT | IMAGE_EXT)) + ")"
 VOICE_FILTER = "声 (*.wav)"
 IMAGE_FILTER = "画像 (" + " ".join("*" + e for e in sorted(IMAGE_EXT)) + ")"
+# 立ち絵は PSD（レイヤーに分かれた絵）も選べる
+CHARA_FILTER = "画像・PSD (" + " ".join("*" + e for e in sorted(IMAGE_EXT)) + " *.psd *.PSD)"
 AUTOSAVE_DIR = os.path.expanduser("~/.local/share/kirihari-mado")
 AUTOSAVE = os.path.join(AUTOSAVE_DIR, "autosave.kirihari")
 AUTOSAVE_META = os.path.join(AUTOSAVE_DIR, "autosave.json")
@@ -1658,11 +1660,15 @@ class MainWindow(QMainWindow):
         from .quickreg import QuickRegisterDialog
         if not isinstance(files, list) or not files:
             files, _ = QFileDialog.getOpenFileNames(self, "立ち絵の画像を選ぶ（何枚でも）", self._last_dir("chara"),
-                                                    IMAGE_FILTER)
+                                                    CHARA_FILTER)
             if not files:
                 return []
         self._remember_dir("chara", files[0])
-        d = QuickRegisterDialog(self, files, chara=chara, use_now=use_now)
+        from .psdtachie import expand_psd
+        files, rigs = expand_psd(self, files)
+        if not files:
+            return []
+        d = QuickRegisterDialog(self, files, chara=chara, use_now=use_now, rigs=rigs)
         if d.exec() != QDialog.DialogCode.Accepted or not d.entries:
             return []
         if d.use_now.isChecked():
@@ -1707,7 +1713,20 @@ class MainWindow(QMainWindow):
                     return
                 name = name.strip()
             path, _ = QFileDialog.getOpenFileName(self, f"{name} の立ち絵：口を閉じた絵（なければキャンセル）",
-                                                  self._last_dir("chara"), IMAGE_FILTER)
+                                                  self._last_dir("chara"), CHARA_FILTER)
+            if path and path.lower().endswith(".psd"):
+                self._remember_dir("chara", path)
+                from .psdtachie import psd_tachie
+                r = psd_tachie(self, path)
+                if r is None:
+                    return
+                self.push_undo()
+                c = self._new_cast(name)
+                c.path, c.path_open = r["path"], ""
+                c.rig, c.rig_dir, c.blink, c.blink_every = r["rig"], r["rig_dir"], r["blink"], r["blink_every"]
+                self.select("chara", self.proj.casts.index(c))
+                self.after_change()
+                return
             if path:
                 self._remember_dir("chara", path)
                 r = QMessageBox.question(self, APP_NAME, "口を開けた絵もありますか？\n（あると声に合わせて口パクします）",
@@ -2132,9 +2151,14 @@ class MainWindow(QMainWindow):
         self.push_undo()
         c.rig, c.rig_dir = r["rig"], r["rig_dir"]
         c.blink, c.blink_every = r["blink"], r["blink_every"]
+        if r.get("path"):      # PSD から作り直したときは、ふだんの顔の絵も変わる
+            c.path = r["path"]
         if c.lib_id:   # 登録した立ち絵にも覚えておく（次から作り直さなくてよい）
             from .library import update
-            update(c.lib_id, rig=c.rig, rig_dir=c.rig_dir, blink=c.blink, blink_every=c.blink_every)
+            kw = dict(rig=c.rig, rig_dir=c.rig_dir, blink=c.blink, blink_every=c.blink_every)
+            if r.get("path"):
+                kw["path"] = r["path"]
+            update(c.lib_id, **kw)
         self.after_change()
         self.flash_hint("口パク・まばたきを作りました。▶ で再生して確かめてください")
 
@@ -2289,7 +2313,25 @@ class MainWindow(QMainWindow):
         self.after_change()
 
     def pick_chara_image(self, attr):
-        path, _ = QFileDialog.getOpenFileName(self, "画像を選ぶ", self._last_dir("chara"), IMAGE_FILTER)
+        path, _ = QFileDialog.getOpenFileName(self, "画像を選ぶ", self._last_dir("chara"),
+                                              CHARA_FILTER if attr == "path" else IMAGE_FILTER)
+        if path and path.lower().endswith(".psd"):
+            self._remember_dir("chara", path)
+            if attr != "path":
+                QMessageBox.information(self, APP_NAME, "PSD は「口を閉じた絵」のほうで選んでください。\n"
+                                        "PSD の口のレイヤーから、口パクの絵を自動で作ります。")
+                return
+            from .psdtachie import psd_tachie
+            r = psd_tachie(self, path)
+            if r is None:
+                return
+            self.set_chara_attr("path", r["path"])
+            c = self.cur()
+            if isinstance(c, Cast):
+                c.path_open = ""
+                c.rig, c.rig_dir, c.blink, c.blink_every = r["rig"], r["rig_dir"], r["blink"], r["blink_every"]
+                self.after_change()
+            return
         if path:
             self._remember_dir("chara", path)
             img = QImage(path)
