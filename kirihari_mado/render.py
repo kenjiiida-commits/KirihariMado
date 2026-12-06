@@ -147,8 +147,10 @@ def build_command(proj: Project, out_path: str, workdir: str,
         args.extend(["-framerate", str(FPS), "-i", path])
         idx = n_in
         n_in += 1
-        nfr = max(1, int(round((end - start) * FPS)) + 1)
-        return f"[{idx}:v]{pre}format=rgba,loop=loop={nfr - 1}:size=1:start=0,setpts=N/({FPS}*TB)+{start:.3f}/TB"
+        # 少し早めに始める（小数の丸めで、最初のコマに間に合わず 1 コマ消えるのを防ぐ）
+        start = max(0.0, start - 0.4 / FPS)
+        nfr = max(1, int(round((end - start) * FPS)) + 2)
+        return f"[{idx}:v]{pre}format=rgba,loop=loop={nfr - 1}:size=1:start=0,setpts=N/({FPS}*TB)+{start:.4f}/TB"
 
     AFMT = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
@@ -297,7 +299,9 @@ def build_command(proj: Project, out_path: str, workdir: str,
             cx = {"left": mx, "center": (W - cw) // 2}.get(ch.position, W - cw - mx) + int(W * ch.dx)
             cy = H - ch_h + int(H * ch.dy)
             covered = sum(b - a for a, b in spans) >= total - 0.05
-            expr = "" if covered else "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in spans)
+            # コマの区切りから少し前にずらす（小数の丸めで、どの絵も出ない 1 コマができないように）
+            hh = 0.4 / FPS
+            expr = "" if covered else "+".join(f"between(t,{a - hh:.4f},{b - hh:.4f})" for a, b in spans)
             lab = f"c{ci}_{n_k}"
             # 最初に出る所から最後に消える所までだけ、絵を流す
             fc.append(still(src, spans[0][0], spans[-1][1], f"scale={cw}:{ch_h}{flip},") + f"[{lab}]")
