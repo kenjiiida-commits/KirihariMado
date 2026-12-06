@@ -139,6 +139,17 @@ def build_command(proj: Project, out_path: str, workdir: str,
         args += ["-vaapi_device", gpu["device"]]
     fc: list[str] = []
     n_in = 0
+
+    def still(path, start, end, pre=""):
+        """止まった絵（立ち絵・テロップ・画像）を、出ている間だけの映像にする。
+        絵を読むのも大きさを変えるのも 1 回だけ（毎コマ読み直さないので速い）→ 入力の番号と、つなぐ式"""
+        nonlocal n_in
+        args.extend(["-framerate", str(FPS), "-i", path])
+        idx = n_in
+        n_in += 1
+        nfr = max(1, int(round((end - start) * FPS)) + 1)
+        return f"[{idx}:v]{pre}format=rgba,loop=loop={nfr - 1}:size=1:start=0,setpts=N/({FPS}*TB)+{start:.3f}/TB"
+
     AFMT = "aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo"
 
     # ---- 映像トラック（素材を順番につなぐ）----
@@ -147,17 +158,27 @@ def build_command(proj: Project, out_path: str, workdir: str,
         L = c.length
         sp = max(0.25, c.speed) if c.kind == "video" else 1.0
         if c.kind == "image":
-            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(L), "-i", c.path]
+            # 絵は 1 回だけ読んで大きさを合わせ、あとはくり返す（毎コマ読み直さない）
+            args += ["-framerate", str(FPS), "-i", c.path]
+            idx = n_in
+            n_in += 1
+            nfr = max(1, int(round(L * FPS)) + 1)
+            fc.append(
+                f"[{idx}:v]scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,format=yuv420p,"
+                f"loop=loop={nfr - 1}:size=1:start=0,setpts=N/({FPS}*TB),"
+                f"trim=duration={_f(L)},setpts=PTS-STARTPTS[v{i}]"
+            )
         else:
             args += ["-ss", _f(c.in_s), "-t", _f(c.out_s - c.in_s), "-i", c.path]
-        idx = n_in
-        n_in += 1
-        slow = f"setpts=(PTS-STARTPTS)/{sp:.4f}," if abs(sp - 1) > 1e-3 else ""
-        fc.append(
-            f"[{idx}:v]{slow}scale={W}:{H}:force_original_aspect_ratio=decrease,"
-            f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS},format=yuv420p,"
-            f"tpad=stop_mode=clone:stop_duration=1,trim=duration={_f(L)},setpts=PTS-STARTPTS[v{i}]"
-        )
+            idx = n_in
+            n_in += 1
+            slow = f"setpts=(PTS-STARTPTS)/{sp:.4f}," if abs(sp - 1) > 1e-3 else ""
+            fc.append(
+                f"[{idx}:v]{slow}scale={W}:{H}:force_original_aspect_ratio=decrease,"
+                f"pad={W}:{H}:(ow-iw)/2:(oh-ih)/2:black,setsar=1,fps={FPS},format=yuv420p,"
+                f"tpad=stop_mode=clone:stop_duration=1,trim=duration={_f(L)},setpts=PTS-STARTPTS[v{i}]"
+            )
         if c.kind == "video" and c.has_audio:
             tempo = ""
             if abs(sp - 1) > 1e-3:      # 音も同じ速さに（atempo は 0.5〜2 ずつ）
@@ -277,17 +298,15 @@ def build_command(proj: Project, out_path: str, workdir: str,
             cy = H - ch_h + int(H * ch.dy)
             covered = sum(b - a for a, b in spans) >= total - 0.05
             expr = "" if covered else "+".join(f"between(t,{a:.3f},{b - 0.001:.3f})" for a, b in spans)
-            args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", src]
-            io = n_in
-            n_in += 1
             lab = f"c{ci}_{n_k}"
-            fc.append(f"[{io}:v]scale={cw}:{ch_h}{flip},format=rgba[{lab}]")
+            # 最初に出る所から最後に消える所までだけ、絵を流す
+            fc.append(still(src, spans[0][0], spans[-1][1], f"scale={cw}:{ch_h}{flip},") + f"[{lab}]")
             ypos = f"{cy}" + (f"-{bob_px}" if bob else "")
             if hop != "0":
                 ypos = f"'{ypos}-{hop_px}*({hop})'"
             en = f":enable='{expr}'" if expr else ""
             ev = ":eval=frame" if hop != "0" else ""
-            fc.append(f"[{cur}][{lab}]overlay=x={cx}:y={ypos}{ev}{en}[v{lab}]")
+            fc.append(f"[{cur}][{lab}]overlay=x={cx}:y={ypos}{ev}{en}:eof_action=pass[v{lab}]")
             cur = f"v{lab}"
 
     # ---- 重ねる画像 ----
@@ -300,11 +319,8 @@ def build_command(proj: Project, out_path: str, workdir: str,
         ow = max(2, int(W * o.scale) // 2 * 2)
         oh = max(2, int(im.height() * ow / im.width()) // 2 * 2)
         ox, oy = int(o.x * W - ow / 2), int(o.y * H - oh / 2)
-        args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", o.path]
-        idx = n_in
-        n_in += 1
-        fc.append(f"[{idx}:v]scale={ow}:{oh},format=rgba[ov{k}]")
-        fc.append(f"[{cur}][ov{k}]overlay={ox}:{oy}:enable='between(t,{_f(o.start)},{_f(o.end)})'[vo{k}]")
+        fc.append(still(o.path, o.start, o.end, f"scale={ow}:{oh},") + f"[ov{k}]")
+        fc.append(f"[{cur}][ov{k}]overlay={ox}:{oy}:eof_action=pass[vo{k}]")
         cur = f"vo{k}"
 
     # ---- テロップ ----
@@ -313,11 +329,9 @@ def build_command(proj: Project, out_path: str, workdir: str,
             continue
         png = os.path.join(workdir, f"telop_{k:03d}.png")
         x, y = render_telop(tp, W, H, png)
-        args += ["-loop", "1", "-framerate", str(FPS), "-t", _f(total), "-i", png]
-        idx = n_in
-        n_in += 1
         nxt = f"vt{k}"
-        fc.append(f"[{cur}][{idx}:v]overlay={x}:{y}:enable='between(t,{_f(tp.start)},{_f(tp.end)})'[{nxt}]")
+        fc.append(still(png, tp.start, tp.end) + f"[tl{k}]")
+        fc.append(f"[{cur}][tl{k}]overlay={x}:{y}:eof_action=pass[{nxt}]")
         cur = nxt
     if gpu and gpu.get("kind") == "vaapi" and not preview:
         fc.append(f"[{cur}]format=nv12,hwupload[vout]")
