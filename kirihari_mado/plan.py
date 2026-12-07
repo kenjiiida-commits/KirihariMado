@@ -104,6 +104,11 @@ CLAUDE_README = """# きりはり窓：編集の相談（Claude さんへ）
   `casts` に `"faces": {"おどろき": "絵の名前" か 番号}` を書くと、どの絵を使うかを決められる。
   かっこの中が VOICEVOX の声の種類（「ささやき」「なみだめ」など）なら、そのセリフだけ声もその種類になる。
 - `focus` … いちばん上に `"focus": true` を書くと、話していないキャラを少し暗くして、話し始めにぴょこっと跳ねさせる（掛け合い向き）。
+- `at` … 場面に `"at": [0.0, 6.2, 15.4]` のように書くと、セリフをその時刻（場面の始まりからの秒）に置く
+  （`lines` と同じ順。映像のその瞬間に合わせたいとき。前のセリフと重なるときは後ろにずれる）。
+- zip に `台本/` フォルダがあれば、それは録画を作ったときの台本（そらみ窓など）。
+  `自動で作った編集指示.json` があれば、きりはり窓が台本と録画の声の位置から機械的に作ったもの
+  （セリフの時刻と場面の区切りは正確）。これをもとに、セリフを掛け合いらしく直したり、表情・BGM を足したりして仕上げてよい。
 - `scene_titles` … いちばん上に `true`（または `{"position": "top", "align": "left", "size": 44}`）を書くと、
   各場面の `title` を左上に「場所の名前」として出す（ツアー・旅行・解説の動画向き）。
   場面に `"place": "表示する文字"` を書くと、その文字にする（`"place": false` でその場面は出さない）。
@@ -263,7 +268,13 @@ def tachie_sheet(items, cell_w=200, cell_h=300, cols=6, band=60):
     return sheet
 
 
-def make_consult_zip(files, out_zip, progress=lambda s: None):
+def save_plan(plan, path):
+    with open(path, "w", encoding="utf-8") as fp:
+        json.dump(plan, fp, ensure_ascii=False, indent=1)
+
+
+def make_consult_zip(files, out_zip, progress=lambda s: None, extras=None):
+    """extras：{zip の中の名前: ファイル}（台本・自動で作った編集指示など、そのまま入れる）"""
     work = out_zip + "_work"
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.join(work, "小さい版"))
@@ -307,6 +318,10 @@ def make_consult_zip(files, out_zip, progress=lambda s: None):
         json.dump(dict({"app": "kirihari-mado", "素材": manifest}, **extra), fp, ensure_ascii=False, indent=2)
     with open(os.path.join(work, "CLAUDE_README.md"), "w", encoding="utf-8") as fp:
         fp.write(CLAUDE_README)
+    for arc, src in (extras or {}).items():
+        dst = os.path.join(work, arc)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        shutil.copyfile(src, dst)
     with zipfile.ZipFile(out_zip, "w", zipfile.ZIP_DEFLATED) as z:
         for root, _, names in os.walk(work):
             for n in names:
@@ -662,7 +677,8 @@ class PlanBuilder(QObject):
                 # 声が映像に収まらないときの自動調整：①話す速さを少し上げる ②映像を少しゆっくりにする
                 vsp = 1.0
                 ks = [k for k in range(k_line, len(self.lines)) if self.lines[k][0] == si]
-                if fit and ks and only_video > 0.5 and abs(natural - only_video) < 0.01:
+                ats = sc.get("at") if isinstance(sc.get("at"), list) else None   # セリフの時刻（場面の始まりから）
+                if fit and ks and not ats and only_video > 0.5 and abs(natural - only_video) < 0.01:
                     def talk_len():
                         tl = 0.0
                         for k in ks:
@@ -687,10 +703,17 @@ class PlanBuilder(QObject):
                 line_starts = []
                 cur = s0
                 first = True
+                j_in = 0
                 while k_line < len(self.lines) and self.lines[k_line][0] == si:
                     _, name, text, bl, face = self.lines[k_line]
                     if bl and not first:
                         cur += blank * bl
+                    if ats and j_in < len(ats):      # 時刻の決まったセリフ（前のセリフと重ならないように）
+                        try:
+                            cur = max(cur if not first else s0, s0 + float(ats[j_in]))
+                        except (TypeError, ValueError):
+                            pass
+                    j_in += 1
                     if k_line in voices:
                         path, L = voices[k_line]
                         v = Voice(path, start=round(cur, 2), length=L, text=text, cast=name)

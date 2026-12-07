@@ -578,6 +578,8 @@ class MainWindow(QMainWindow):
         cm.addAction("📦 ① 相談用の zip を作る（Claude に送る）", lambda *_: self.consult_zip())
         cm.addAction("📥 ② Claude の編集指示を読み込む", lambda *_: self.load_plan_file())
         cm.addSeparator()
+        cm.addAction("🌌 そらみ窓の台本と録画から作る…", lambda *_: self.from_soramado_script())
+        cm.addSeparator()
         a_fit = cm.addAction("🎚 声が映像に収まらないとき、自動でそろえる")
         a_fit.setCheckable(True)
         a_fit.setChecked(self.settings.value("plan/fit", True, type=bool))
@@ -2875,12 +2877,74 @@ class MainWindow(QMainWindow):
         roots = [d] + [r for r in self._material_roots() if r != d]
         self.settings.setValue("plan/roots", roots[:10])
 
-    def consult_zip(self):
+    def from_soramado_script(self):
+        """そらみ窓の台本（.txt）と録画から、①自動で作る か ②Claude に相談する"""
+        script, _ = QFileDialog.getOpenFileName(self, "そらみ窓の台本を選ぶ", self._last_dir("plan"),
+                                                "台本 (*.txt)")
+        if not script:
+            return
+        self._remember_dir("plan", script)
+        flt = "動画 (" + " ".join("*" + e for e in sorted(VIDEO_EXT)) + ")"
+        video, _ = QFileDialog.getOpenFileName(self, "その台本で録った、そらみ窓の録画を選ぶ",
+                                               self._last_dir("clip"), flt)
+        if not video:
+            return
+        self._remember_dir("clip", video)
+        self._add_material_root(os.path.dirname(video))
+        box = QMessageBox(self)
+        box.setWindowTitle("そらみ窓の台本から作る")
+        box.setText("どちらで作りますか？\n\n"
+                    "① 自動で作る：台本のセリフを、録画の声の位置に合わせて置きます。"
+                    "すぐにでき、Claude を使いません。\n"
+                    "　声は VOICEVOX で作り直し、録画の音は消します。立ち絵・BGM はいつもの設定から。\n\n"
+                    "② Claude に相談する：台本と録画を入れた相談用 zip を作ります。"
+                    "セリフを自由に書き直した、表情つきの編集指示を作ってもらえます。\n"
+                    "　（①で作ったものも zip に入れるので、それを仕上げてもらうこともできます）")
+        b1 = box.addButton("① 自動で作る", QMessageBox.ButtonRole.AcceptRole)
+        b2 = box.addButton("② Claude に相談する", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("やめる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() not in (b1, b2):
+            return
+        from .plan import save_plan
+        from .soratour import build_plan
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            plan, note = build_plan(script, video, lambda s: self.flash_hint(s))
+        except Exception as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, APP_NAME, f"台本から作れませんでした：\n{e}")
+            return
+        QApplication.restoreOverrideCursor()
+        out = os.path.join(os.path.dirname(video),
+                           "編集指示_自動_" + os.path.splitext(os.path.basename(script))[0] + ".json")
+        try:
+            save_plan(plan, out)
+        except OSError:
+            out = os.path.join(self.voice_dir(), os.path.basename(out))
+            save_plan(plan, out)
+        if box.clickedButton() == b1:
+            self.flash_hint(note)
+            self.load_plan_file(out)
+        else:
+            self.consult_zip([video], extras={"台本/" + os.path.basename(script): script,
+                                              "自動で作った編集指示.json": out})
+
+    def consult_zip(self, files=None, extras=None):
         from .plan import make_consult_zip
-        flt = "素材 (" + " ".join("*" + e for e in sorted(VIDEO_EXT | IMAGE_EXT | AUDIO_EXT)) + ")"
-        files, _ = QFileDialog.getOpenFileNames(self, "Claude に見せたい素材を選ぶ（動画・画像・BGM）",
-                                                self._last_dir("clip"), flt)
+        if not isinstance(files, list):
+            files = None
+        flt = "素材 (" + " ".join("*" + e for e in sorted(VIDEO_EXT | IMAGE_EXT | AUDIO_EXT)) + " *.txt)"
         if not files:
+            files, _ = QFileDialog.getOpenFileNames(self, "Claude に見せたい素材を選ぶ（動画・画像・BGM・台本）",
+                                                    self._last_dir("clip"), flt)
+        if not files:
+            return
+        extras = dict(extras or {})
+        for f in [f for f in files if f.lower().endswith(".txt")]:     # 台本も一緒に送れる
+            extras["台本/" + os.path.basename(f)] = f
+        files = [f for f in files if not f.lower().endswith(".txt")]
+        if not files and not extras:
             return
         self._remember_dir("clip", files[0])
         for d in dict.fromkeys(os.path.dirname(f) for f in files):
@@ -2901,7 +2965,7 @@ class MainWindow(QMainWindow):
 
         QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
-            man = make_consult_zip(files, out, step)
+            man = make_consult_zip(files, out, step, extras)
         except Exception as e:
             QMessageBox.warning(self, APP_NAME, f"zip を作れませんでした：\n{e}")
             return
