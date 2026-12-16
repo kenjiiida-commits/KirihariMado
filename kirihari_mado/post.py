@@ -223,7 +223,7 @@ class PostDialog(QDialog):
         self.catch = QLineEdit(post.get("catch", ""))
         self.catch.setPlaceholderText("例：Ubuntuで動く宇宙シミュレーター")
         self.url = QLineEdit(post.get("url", ""))
-        self.url.setPlaceholderText("例：https://github.com/kenjiiida-commits/soramado/releases")
+        self.url.setPlaceholderText("例：https://github.com/kenjiiida-commits/SoramiMado/releases")
         self.tags = QLineEdit(post.get("hashtags", ""))
         self.channel = QPlainTextEdit(post.get("channel", ""))
         self.channel.setFixedHeight(64)
