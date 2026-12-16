@@ -148,8 +148,28 @@ def hashtags(post):
     return " ".join(t if t.startswith("#") else "#" + t for t in tags)
 
 
+def kiki_description(proj, post):
+    """きき窓から作った動画：きき窓の概要欄に、目次と BGM のクレジットを足す"""
+    from .bgmlib import credit_for
+    chap, _ = chapter_lines(proj)
+    parts = [post.get("kiki_desc", "").strip()]
+    if chap:
+        parts += ["", "■ 目次", chap]
+    if proj.bgm.path:
+        bc = proj.bgm.credit or credit_for(proj.bgm.path) or \
+            f"BGM：{os.path.splitext(os.path.basename(proj.bgm.path))[0]}（音源の名前・URLを書いてください）"
+        parts += ["", "■ BGM", bc]
+    parts += ["", "■ 使ったソフト", "きき窓（条文・判例の読み上げ）・きりはり窓（Ubuntu 用の動画編集ソフト） " + REPO_URL]
+    tags = hashtags(post)
+    if tags:
+        parts += ["", tags]
+    return "\n".join(parts)
+
+
 def description(proj, title, post=None):
     post = post or {}
+    if (post.get("kiki_desc") or proj.post.get("kiki_desc")):
+        return kiki_description(proj, {**proj.post, **post})
     chap, _ = chapter_lines(proj)
     parts = [intro_block(proj, post), ""]
     if chap:

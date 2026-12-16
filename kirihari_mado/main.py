@@ -579,6 +579,7 @@ class MainWindow(QMainWindow):
         cm.addAction("📥 ② Claude の編集指示を読み込む", lambda *_: self.load_plan_file())
         cm.addSeparator()
         cm.addAction("🌌 そらみ窓の台本と録画から作る…", lambda *_: self.from_soramado_script())
+        cm.addAction("📚 きき窓のフォルダから作る（条文・判例の読み上げ）…", lambda *_: self.from_kiki_folder())
         cm.addSeparator()
         a_fit = cm.addAction("🎚 声が映像に収まらないとき、自動でそろえる")
         a_fit.setCheckable(True)
@@ -2877,6 +2878,43 @@ class MainWindow(QMainWindow):
         roots = [d] + [r for r in self._material_roots() if r != d]
         self.settings.setValue("plan/roots", roots[:10])
 
+    def from_kiki_folder(self, folder=None):
+        """きき窓が書き出したフォルダ（音声.mp3・台本.txt・概要欄.txt）から、勉強用の動画を作る"""
+        from .kikimado import KikiDialog, build_project, check_folder
+        if not isinstance(folder, str) or not folder:
+            start = self.settings.value("dir/kiki", "")
+            if not start or not os.path.isdir(start):
+                k = os.path.expanduser("~/ビデオ/きき窓")
+                start = k if os.path.isdir(k) else os.path.expanduser("~")
+            folder = QFileDialog.getExistingDirectory(self, "きき窓で書き出したフォルダを選ぶ", start)
+        if not folder:
+            return
+        ok, why = check_folder(folder)
+        if not ok:
+            QMessageBox.warning(self, APP_NAME, why)
+            return
+        self.settings.setValue("dir/kiki", os.path.dirname(folder.rstrip("/")))
+        d = KikiDialog(self, folder)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        opt = d.options()
+        if (self.proj.clips or self.proj.voices) and not self.maybe_save():
+            return
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            p = build_project(folder, **opt)
+        except Exception as e:  # noqa: BLE001
+            QApplication.restoreOverrideCursor()
+            QMessageBox.warning(self, APP_NAME, f"きき窓のフォルダから作れませんでした：\n{e}")
+            return
+        QApplication.restoreOverrideCursor()
+        self.engine.pause()
+        self.set_project(p)
+        self.dirty = True
+        self.after_change(mark=False)
+        self.flash_hint(f"きき窓のフォルダから作りました（テロップ {len(p.telops)} 個・チャプター {len(p.chapters)} 個）。"
+                        "▶ で確かめて、💾 で書き出せます")
+
     def from_soramado_script(self):
         """そらみ窓の台本（.txt）と録画から、①自動で作る か ②Claude に相談する"""
         script, _ = QFileDialog.getOpenFileName(self, "そらみ窓の台本を選ぶ", self._last_dir("plan"),
@@ -3889,12 +3927,18 @@ class MainWindow(QMainWindow):
             if P is self.proj:
                 self.proj.post["video_file"] = out
                 self.dirty = True
+            desc_btn = None
+            if P.post.get("kiki_desc"):
+                box.setText(box.text() + "\n\n勉強用の動画です。YouTube では「非公開」か「限定公開」にしてアップロードしてください。")
+                desc_btn = box.addButton("📝 概要欄を確かめる", QMessageBox.ButtonRole.ActionRole)
             pack_btn = box.addButton("📦 投稿パックを作る", QMessageBox.ButtonRole.ActionRole)
             open_btn = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
             play_btn = box.addButton("再生する", QMessageBox.ButtonRole.ActionRole)
             box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
             box.exec()
-            if box.clickedButton() == pack_btn:
+            if desc_btn is not None and box.clickedButton() == desc_btn:
+                self.open_post()
+            elif box.clickedButton() == pack_btn:
                 self.make_post_pack(out)
             elif box.clickedButton() == open_btn:
                 subprocess.Popen(["xdg-open", os.path.dirname(out)])
