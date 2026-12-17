@@ -30,7 +30,7 @@ RE_ARTICLE = re.compile(rf"^第[{KANSUJI}]+条(の[{KANSUJI}]+)*[、。\s]")
 RE_ERA_DATE = re.compile(r"(明治|大正|昭和|平成|令和)(元|\d+)年\d+月\d+日")
 RE_COURT = re.compile(r"(最高裁|大審院|高等裁判所|高裁|地方裁判所|地裁|簡易裁判所|家庭裁判所)")
 
-LABELS = {"関連判例": "#ffffff", "問題": "#8fd0ff", "結論": "#ff9e94", "キーワード": "#ffe27a",
+LABELS = {"関連判例": "#ffffff", "準用先": "#d7b8ff", "問題": "#8fd0ff", "結論": "#ff9e94", "キーワード": "#ffe27a",
           "説明": "#b9f6ca", "条文": "#ffffff"}
 HEAD_OUTLINE = "#2e8b3a"     # 条の見出し（ずんだもん）
 BODY_OUTLINE = "#2f5fae"     # 判例の文（青山龍星など）
@@ -100,7 +100,10 @@ def _short_date(t: str) -> str:
     return m.group(0) if m else ""
 
 
-def build_telops(rows, W=1920, H=1080):
+SPEAKER_OUTLINES = [BODY_OUTLINE, "#7a4bb5", "#b5563a", "#3a8f8f"]
+
+
+def build_telops(rows, W=1920, H=1080, subtitle="関連判例"):
     """4 段のテロップと、チャプター [(秒, 題)] を作る"""
     telops: list[Telop] = []
     chapters: list[tuple[float, str]] = []
@@ -119,8 +122,9 @@ def build_telops(rows, W=1920, H=1080):
         rest = "　".join(lines[1:])
         telops.append(Telop(text=head + ("\n" + rest if rest else ""), start=0.0, end=first_art,
                             position="center", size=72, color="#ffffff", outline=HEAD_OUTLINE, dy=-0.06))
-        telops.append(Telop(text="関連判例", start=title_rows[0][2], end=first_art, position="center",
-                            size=48, color=LABELS["キーワード"], outline="#000000", dy=0.12))
+        if subtitle:
+            telops.append(Telop(text=subtitle, start=title_rows[0][2], end=first_art, position="center",
+                                size=48, color=LABELS["キーワード"], outline="#000000", dy=0.12))
         chapters.append((0.0, "はじめに"))
     skip = {id(r) for r in title_rows}
 
@@ -134,6 +138,11 @@ def build_telops(rows, W=1920, H=1080):
     is_art = lambda r: bool(RE_ARTICLE.match(r[1]))            # noqa: E731
     is_case = lambda r: _strip(r[1]) == "関連判例"              # noqa: E731
     is_label = lambda r: _strip(r[1]) in LABELS                 # noqa: E731
+
+    outlines = {head_spk: HEAD_OUTLINE}
+    for r in rows:
+        if r[0] not in outlines:
+            outlines[r[0]] = SPEAKER_OUTLINES[(len(outlines) - 1) % len(SPEAKER_OUTLINES)]
 
     pending_art = None          # 条のすぐあとの判例は、条と一緒に 1 つのチャプターにする
     section = ""
@@ -149,8 +158,16 @@ def build_telops(rows, W=1920, H=1080):
             head = _strip(text).replace("、", "　", 1)
             telops.append(Telop(text=head, start=s, end=t_end, position="top", align="left", size=50,
                                 color="#ffffff", outline=HEAD_OUTLINE, box=True))
+            if pending_art is not None:          # 判例の無かった前の条
+                chapters.append(pending_art)
             pending_art = (s, head)
             section = ""
+            if i + 1 < len(rows) and not (is_label(rows[i + 1]) or is_art(rows[i + 1])):
+                section = "条文"
+                telops.append(Telop(text="条文", start=rows[i + 1][2],
+                                    end=next_time(i, lambda x: is_label(x) or is_art(x)), position="top",
+                                    align="left", size=44, color=LABELS["条文"], outline="#000000", box=True,
+                                    dy=0.33))
             i += 1
             continue
         if is_label(r):
@@ -159,6 +176,12 @@ def build_telops(rows, W=1920, H=1080):
             t_end = next_time(i, lambda x: is_label(x) or is_art(x))
             telops.append(Telop(text=lab, start=s, end=t_end, position="top", align="left", size=44,
                                 color=LABELS.get(lab, "#ffffff"), outline="#000000", box=True, dy=0.33))
+            if lab == "準用先" and i + 1 < len(rows) and re.match(rf"^第[{KANSUJI}]+条", rows[i + 1][1]):
+                tgt = _strip(rows[i + 1][1])
+                skip.add(id(rows[i + 1]))
+                telops.append(Telop(text="準用先　" + tgt, start=s, end=t_end, position="top", align="left",
+                                    size=40, color="#ffffff", outline=outlines.get(rows[i + 1][0], BODY_OUTLINE),
+                                    box=True, dy=0.125))
             if lab == "関連判例":
                 # 次の行が判例の名前、その次が裁判所と日付
                 name, court, k = "", "", i + 1
@@ -184,11 +207,10 @@ def build_telops(rows, W=1920, H=1080):
             i += 1
             continue
         # ---- ふつうの文：下に 1 文ずつ ----
-        is_head = (spk == head_spk and head_spk != "" and any(x[0] != head_spk for x in rows))
         color = KEYWORD_COLOR if section == "キーワード" else "#ffffff"
         telops.append(Telop(text=_strip(text) if section == "キーワード" else text.strip(),
                             start=s, end=max(e, s + 0.3), position="bottom", size=50, color=color,
-                            outline=HEAD_OUTLINE if is_head else BODY_OUTLINE, box=True, dy=-0.02))
+                            outline=outlines.get(spk, BODY_OUTLINE), box=True, dy=-0.02))
         i += 1
     # 判例の無い条だけが残ったとき
     if pending_art is not None:
@@ -231,8 +253,18 @@ def build_project(folder: str, bg_color: str = DEFAULT_BG, bg_image: str = "",
     bg = bg_image if bg_image and os.path.exists(bg_image) else solid_background(bg_color, W, H)
     p.clips.append(Clip(path=bg, kind="image", in_s=0.0, out_s=round(dur + 0.3, 3), src_duration=0.0))
     p.voices.append(Voice(path=audio, start=0.0, length=dur, text="（きき窓の読み上げ）"))
-    telops, chapters = build_telops(rows, W, H)
-    p.telops = telops
+    desc0 = read_text(folder, "概要欄.txt")
+    first = desc0.splitlines()[0].strip() if desc0 else ""
+    sub = first.split("　")[-1].strip() if "　" in first else ""
+    if not sub:
+        sub = "関連判例" if any(_strip(r[1]) == "関連判例" for r in rows) else ""
+    telops, chapters = build_telops(rows, W, H, subtitle=sub)
+    # 音声より後ろのテロップは出さない（台本と音声がずれていたときの用心）
+    end = dur + 0.3
+    p.telops = [t for t in telops if t.start < end]
+    for t in p.telops:
+        t.end = min(t.end, end)
+    chapters = [c for c in chapters if c[0] < end - 10] or chapters[:1]
     p.chapters = [Chapter(t=t, title=title) for t, title in chapters]
     if bgm_path:
         p.bgm = Bgm(path=bgm_path, volume=bgm_volume, duck=False, fade_out=3.0, credit=bgm_credit)
@@ -363,3 +395,233 @@ class KikiDialog(QDialog):
         self.settings.setValue("kiki/bgm_vol", self.vol.value())
         return {"bg_color": self.bg_color, "bg_image": self.bg_image if use_img else "",
                 "bgm_path": bgm_path, "bgm_volume": self.vol.value(), "bgm_credit": credit}
+
+
+# ---------------------------------------------------------------- まとめて書き出す
+IMG_EXT = (".png", ".jpg", ".jpeg", ".webp")
+_KNUM = {"〇": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+
+
+def kanji_to_int(t: str) -> int:
+    """「三十二」→ 32、「百十七」→ 117（千まで）"""
+    n, cur = 0, 0
+    for ch in t:
+        if ch in _KNUM:
+            cur = _KNUM[ch]
+        elif ch in "十百千":
+            n += (cur or 1) * {"十": 10, "百": 100, "千": 1000}[ch]
+            cur = 0
+    return n + cur
+
+
+def _sort_key(name: str):
+    nums = [kanji_to_int(m.group(1)) for m in re.finditer(rf"第([{KANSUJI}]+)[編章節款目]", name)]
+    if not nums:
+        m = re.search(r"\d+", name)
+        nums = [int(m.group(0))] if m else [10 ** 6]
+    return (nums, name)
+
+
+def find_chapter_folders(parent: str) -> list[str]:
+    """親フォルダの中の、きき窓で書き出したフォルダ（章の順）。親フォルダそのものが 1 つ分なら、それだけ"""
+    if check_folder(parent)[0]:
+        return [parent]
+    out = []
+    try:
+        names = os.listdir(parent)
+    except OSError:
+        return []
+    for n in names:
+        p = os.path.join(parent, n)
+        if os.path.isdir(p) and check_folder(p)[0]:
+            out.append(p)
+    return sorted(out, key=lambda p: _sort_key(os.path.basename(p)))
+
+
+def parent_images(parent: str) -> list[str]:
+    try:
+        names = sorted(os.listdir(parent))
+    except OSError:
+        return []
+    return [os.path.join(parent, n) for n in names if n.lower().endswith(IMG_EXT)]
+
+
+def output_path(folder: str) -> str:
+    return os.path.join(folder, os.path.basename(folder.rstrip("/")) + ".mp4")
+
+
+def audio_seconds(folder: str) -> float:
+    try:
+        return float(probe(os.path.join(folder, "音声.mp3"))["duration"] or 0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def write_description(proj: Project, folder: str) -> str:
+    """目次つきの概要欄を、MP4 の横に「概要欄_目次つき.txt」として置く"""
+    from .post import description
+    p = os.path.join(folder, "概要欄_目次つき.txt")
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(description(proj, proj.post.get("title", "")) + "\n")
+    return p
+
+
+class KikiBatchDialog(QDialog):
+    """親フォルダの中の章フォルダを並べて、まとめて書き出す設定をする"""
+
+    def __init__(self, parent, root):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QCheckBox, QListWidget, QListWidgetItem
+        self.setWindowTitle("きき窓のフォルダをまとめて書き出す")
+        self.resize(640, 620)
+        self.root = root
+        self.settings = QSettings("kirihari-mado", "kirihari-mado")
+        lay = QVBoxLayout(self)
+        self.folders = find_chapter_folders(root)
+        self.images = parent_images(root)
+        head = QLabel(f"<b>{os.path.basename(root.rstrip('/'))}</b> の中に、きき窓のフォルダが "
+                      f"{len(self.folders)} 個あります。チェックしたものを、章ごとに 1 本ずつ書き出します。<br>"
+                      "できた MP4 は、それぞれのフォルダの中に置きます（「概要欄_目次つき.txt」もいっしょに）。")
+        head.setWordWrap(True)
+        lay.addWidget(head)
+
+        self.list = QListWidget()
+        self.secs = {}
+        for f in self.folders:
+            sec = audio_seconds(f)
+            self.secs[f] = sec
+            done = os.path.exists(output_path(f))
+            it = QListWidgetItem(f"{os.path.basename(f)}　（{int(sec // 60)}分{int(sec % 60):02d}秒）"
+                                 + ("　✅ 書き出し済み" if done else ""))
+            it.setData(Qt.ItemDataRole.UserRole, f)
+            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            it.setCheckState(Qt.CheckState.Unchecked if done else Qt.CheckState.Checked)
+            self.list.addItem(it)
+        lay.addWidget(self.list, 1)
+        row = QHBoxLayout()
+        b_all = QPushButton("全部えらぶ")
+        b_none = QPushButton("全部はずす")
+        b_all.clicked.connect(lambda: self._check_all(True))
+        b_none.clicked.connect(lambda: self._check_all(False))
+        row.addWidget(b_all)
+        row.addWidget(b_none)
+        row.addStretch(1)
+        self.total = QLabel()
+        row.addWidget(self.total)
+        lay.addLayout(row)
+        self.list.itemChanged.connect(lambda *_: self._update_total())
+
+        form = QFormLayout()
+        self.bg_mode = QComboBox()
+        if self.images:
+            self.bg_mode.addItem(f"このフォルダの絵を順番に使う（{len(self.images)} 枚）", "rotate")
+        self.bg_mode.addItem("1 枚の絵をえらぶ", "one")
+        self.bg_mode.addItem("無地", "solid")
+        k = self.bg_mode.findData(self.settings.value("kiki/batch_bg", "rotate"))
+        self.bg_mode.setCurrentIndex(k if k >= 0 else 0)
+        self.bg_one = self.settings.value("kiki/bg_image", "")
+        self.bg_color = self.settings.value("kiki/bg_color", DEFAULT_BG)
+        self.bg_btn = QPushButton()
+        self.bg_btn.clicked.connect(self._pick)
+        self.bg_mode.currentIndexChanged.connect(self._bg_label)
+        r2 = QHBoxLayout()
+        r2.addWidget(self.bg_mode, 1)
+        r2.addWidget(self.bg_btn)
+        form.addRow("背景", r2)
+        if self.images:
+            form.addRow("", QLabel("　" + "、".join(os.path.basename(x) for x in self.images[:4])
+                                   + ("…" if len(self.images) > 4 else "")))
+
+        from . import bgmlib
+        self.bgm = QComboBox()
+        self.bgm.addItem("入れない", "")
+        for e in bgmlib.load():
+            self.bgm.addItem(f"{e.get('title') or e.get('orig')}（{e.get('mood') or e.get('site') or ''}）", e["path"])
+        k = self.bgm.findData(self.settings.value("kiki/bgm", ""))
+        self.bgm.setCurrentIndex(k if k >= 0 else 0)
+        self.vol = QDoubleSpinBox()
+        self.vol.setRange(0.01, 0.5)
+        self.vol.setSingleStep(0.01)
+        self.vol.setValue(float(self.settings.value("kiki/bgm_vol", 0.06)))
+        r3 = QHBoxLayout()
+        r3.addWidget(self.bgm, 1)
+        r3.addWidget(QLabel("音量"))
+        r3.addWidget(self.vol)
+        form.addRow("BGM", r3)
+        lay.addLayout(form)
+        note = QLabel("書き出しには時間がかかります（目安：動画の長さの 1/3〜1 倍くらい）。途中で「中止」もできます。\n"
+                      "勉強用の動画は、YouTube では「非公開」か「限定公開」にしてアップロードしてください。")
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        bb = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        self.ok = bb.button(QDialogButtonBox.StandardButton.Ok)
+        self.ok.setText("まとめて書き出す")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self._bg_label()
+        self._update_total()
+
+    def _check_all(self, on):
+        for i in range(self.list.count()):
+            self.list.item(i).setCheckState(Qt.CheckState.Checked if on else Qt.CheckState.Unchecked)
+
+    def chosen(self) -> list[str]:
+        return [self.list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.list.count())
+                if self.list.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _update_total(self):
+        ch = self.chosen()
+        sec = sum(self.secs.get(f, 0) for f in ch)
+        self.total.setText(f"{len(ch)} 本・合計 {int(sec // 60)}分{int(sec % 60):02d}秒")
+        self.ok.setEnabled(bool(ch))
+
+    def _bg_label(self):
+        mode = self.bg_mode.currentData()
+        self.bg_btn.setVisible(mode != "rotate")
+        self.bg_btn.setStyleSheet("")
+        if mode == "one":
+            self.bg_btn.setText(os.path.basename(self.bg_one) if self.bg_one else "絵を選ぶ…")
+        elif mode == "solid":
+            self.bg_btn.setText(f"色（{self.bg_color}）")
+            self.bg_btn.setStyleSheet(f"QPushButton{{background:{self.bg_color}; color:white;}}")
+
+    def _pick(self):
+        if self.bg_mode.currentData() == "one":
+            f, _ = QFileDialog.getOpenFileName(self, "背景の絵を選ぶ", os.path.dirname(self.bg_one) or self.root,
+                                               "画像 (*.png *.jpg *.jpeg *.webp)")
+            if f:
+                self.bg_one = f
+        else:
+            c = QColorDialog.getColor(QColor(self.bg_color), self, "背景の色")
+            if c.isValid():
+                self.bg_color = c.name()
+        self._bg_label()
+
+    def jobs(self) -> list[dict]:
+        """[{folder, out, opts}]"""
+        mode = self.bg_mode.currentData()
+        bgm_path = self.bgm.currentData() or ""
+        credit = ""
+        if bgm_path:
+            from .bgmlib import credit_for
+            credit = credit_for(bgm_path)
+        self.settings.setValue("kiki/batch_bg", mode)
+        self.settings.setValue("kiki/bgm", bgm_path)
+        self.settings.setValue("kiki/bgm_vol", self.vol.value())
+        self.settings.setValue("kiki/bg_color", self.bg_color)
+        if mode == "one" and self.bg_one:
+            self.settings.setValue("kiki/bg_image", self.bg_one)
+        out = []
+        for k, f in enumerate(self.chosen()):
+            # 順番は、チェックした中ではなく全体での章の位置で決める（あとで 1 章だけ作り直しても同じ絵）
+            pos = self.folders.index(f) if f in self.folders else k
+            img = ""
+            if mode == "rotate" and self.images:
+                img = self.images[pos % len(self.images)]
+            elif mode == "one":
+                img = self.bg_one
+            out.append({"folder": f, "out": output_path(f), "secs": self.secs.get(f, 0),
+                        "opts": {"bg_color": self.bg_color, "bg_image": img, "bgm_path": bgm_path,
+                                 "bgm_volume": self.vol.value(), "bgm_credit": credit}})
+        return out

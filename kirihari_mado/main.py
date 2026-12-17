@@ -580,6 +580,7 @@ class MainWindow(QMainWindow):
         cm.addSeparator()
         cm.addAction("🌌 そらみ窓の台本と録画から作る…", lambda *_: self.from_soramado_script())
         cm.addAction("📚 きき窓のフォルダから作る（条文・判例の読み上げ）…", lambda *_: self.from_kiki_folder())
+        cm.addAction("📚 きき窓のフォルダをまとめて書き出す（章ごとに 1 本ずつ）…", lambda *_: self.kiki_batch())
         cm.addSeparator()
         a_fit = cm.addAction("🎚 声が映像に収まらないとき、自動でそろえる")
         a_fit.setCheckable(True)
@@ -2891,6 +2892,14 @@ class MainWindow(QMainWindow):
             return
         ok, why = check_folder(folder)
         if not ok:
+            from .kikimado import find_chapter_folders
+            subs = find_chapter_folders(folder)
+            if subs:
+                r = QMessageBox.question(self, APP_NAME, f"このフォルダの中に、きき窓のフォルダが {len(subs)} 個あります。\n"
+                                         "章ごとにまとめて書き出しますか？")
+                if r == QMessageBox.StandardButton.Yes:
+                    self.kiki_batch(folder)
+                return
             QMessageBox.warning(self, APP_NAME, why)
             return
         self.settings.setValue("dir/kiki", os.path.dirname(folder.rstrip("/")))
@@ -2914,6 +2923,157 @@ class MainWindow(QMainWindow):
         self.after_change(mark=False)
         self.flash_hint(f"きき窓のフォルダから作りました（テロップ {len(p.telops)} 個・チャプター {len(p.chapters)} 個）。"
                         "▶ で確かめて、💾 で書き出せます")
+
+    def kiki_batch(self, root=None):
+        """親フォルダ（例：~/ビデオ/きき窓/日本国憲法）の中の章フォルダを、1 本ずつ続けて書き出す"""
+        from .kikimado import KikiBatchDialog, find_chapter_folders
+        if not tools_ok():
+            QMessageBox.warning(self, APP_NAME, "ffmpeg が見つかりません。\nsudo apt install ffmpeg で入れてください。")
+            return
+        if not isinstance(root, str) or not root:
+            start = self.settings.value("dir/kiki_root", "")
+            if not start or not os.path.isdir(start):
+                k = os.path.expanduser("~/ビデオ/きき窓")
+                start = k if os.path.isdir(k) else os.path.expanduser("~")
+            root = QFileDialog.getExistingDirectory(
+                self, "章フォルダが入っているフォルダを選ぶ（例：日本国憲法）", start)
+        if not root:
+            return
+        if not find_chapter_folders(root):
+            QMessageBox.warning(self, APP_NAME, "このフォルダの中に、きき窓で書き出したフォルダ"
+                                "（音声.mp3 と 台本.txt が入ったもの）が見つかりませんでした。")
+            return
+        self.settings.setValue("dir/kiki_root", os.path.dirname(root.rstrip("/")))
+        d = KikiBatchDialog(self, root)
+        if d.exec() != QDialog.DialogCode.Accepted:
+            return
+        jobs = d.jobs()
+        if not jobs:
+            return
+        self.engine.pause()
+        gpu = None
+        if self.settings.value("export/gpu", True, type=bool):
+            from .gpu import detect
+            QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            try:
+                gpu = detect()
+            finally:
+                QApplication.restoreOverrideCursor()
+        self._run_kiki_batch(jobs, gpu)
+
+    def _run_kiki_batch(self, jobs, gpu):
+        from .kikimado import build_project, write_description
+        total_all = sum(max(1.0, j["secs"]) for j in jobs) or 1.0
+        dlg = QProgressDialog("準備しています…", "中止", 0, 1000, self)
+        dlg.setWindowTitle(APP_NAME)
+        dlg.setWindowModality(Qt.WindowModality.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        state = {"i": 0, "done_sec": 0.0, "ok": [], "ng": [], "t0": time.monotonic(), "gpu": gpu,
+                 "stop": False}
+
+        def finish():
+            dlg.reset()
+            took = int(time.monotonic() - state["t0"])
+            lines = [f"✅ {os.path.basename(o)}" for o in state["ok"]]
+            lines += [f"⚠ {os.path.basename(f)}：{why}" for f, why in state["ng"]]
+            head = ("途中で中止しました。" if state["stop"] else "まとめて書き出しが終わりました！") + \
+                f"（{took // 60}分{took % 60:02d}秒）\n\n"
+            box = QMessageBox(self)
+            box.setWindowTitle(APP_NAME)
+            box.setText(head + "\n".join(lines[:30]) + ("\n…" if len(lines) > 30 else "")
+                        + "\n\nそれぞれのフォルダに MP4 と「概要欄_目次つき.txt」があります。"
+                        "\nYouTube では「非公開」か「限定公開」にしてアップロードしてください。")
+            open_btn = box.addButton("フォルダを開く", QMessageBox.ButtonRole.ActionRole)
+            box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
+            box.exec()
+            if box.clickedButton() == open_btn and jobs:
+                subprocess.Popen(["xdg-open", os.path.dirname(jobs[0]["folder"].rstrip("/"))])
+
+        def next_job():
+            if state.get("finished"):
+                return
+            if state["stop"] or state["i"] >= len(jobs):
+                state["finished"] = True
+                finish()
+                return
+            j = jobs[state["i"]]
+            name = os.path.basename(j["folder"].rstrip("/"))
+            dlg.setLabelText(f"{state['i'] + 1} / {len(jobs)} 本目を書き出しています…\n{name}"
+                             + (f"\n（{state['gpu']['label']}で速く書き出しています）" if state["gpu"] else ""))
+            try:
+                P = build_project(j["folder"], **j["opts"])
+                work = tempfile.mkdtemp(dir=self.workdir)
+                tmp_out = j["out"] + ".part.mp4"
+                cmd, total = build_command(P, tmp_out, work, gpu=state["gpu"])
+            except Exception as e:  # noqa: BLE001
+                state["ng"].append((j["folder"], f"準備でエラー：{e}"))
+                state["done_sec"] += max(1.0, j["secs"])
+                state["i"] += 1
+                QTimer.singleShot(0, next_job)
+                return
+            proc = QProcess(self)
+            self.proc = proc
+            log: list[str] = []
+
+            def on_out():
+                for line in bytes(proc.readAllStandardOutput()).decode(errors="ignore").splitlines():
+                    if line.startswith(("out_time_us=", "out_time_ms=")):
+                        try:
+                            cur = min(total, int(line.split("=", 1)[1]) / 1e6) / max(total, 0.1) * max(1.0, j["secs"])
+                            dlg.setValue(min(999, int((state["done_sec"] + cur) / total_all * 1000)))
+                        except ValueError:
+                            pass
+
+            def on_err():
+                log.append(bytes(proc.readAllStandardError()).decode(errors="ignore"))
+                del log[:-30]
+
+            def on_done(code, status):
+                self.proc = None
+                if state["stop"]:
+                    try:
+                        os.remove(tmp_out)
+                    except OSError:
+                        pass
+                    QTimer.singleShot(0, next_job)
+                    return
+                if code != 0 and state["gpu"]:
+                    state["gpu"] = None          # グラフィック機能でだめなら、ふつうの方法でこの章からやり直す
+                    self.act_gpu.setChecked(False)
+                    QTimer.singleShot(0, next_job)
+                    return
+                if code == 0:
+                    try:
+                        os.replace(tmp_out, j["out"])
+                        write_description(P, j["folder"])
+                        state["ok"].append(j["out"])
+                    except OSError as e:
+                        state["ng"].append((j["folder"], f"保存できませんでした：{e}"))
+                else:
+                    state["ng"].append((j["folder"], "書き出しに失敗：" + "".join(log)[-200:].strip()))
+                    try:
+                        os.remove(tmp_out)
+                    except OSError:
+                        pass
+                state["done_sec"] += max(1.0, j["secs"])
+                state["i"] += 1
+                QTimer.singleShot(0, next_job)
+
+            proc.readyReadStandardOutput.connect(on_out)
+            proc.readyReadStandardError.connect(on_err)
+            proc.finished.connect(on_done)
+            state["proc"] = proc
+            proc.start(cmd[0], cmd[1:])
+
+        def on_cancel():
+            state["stop"] = True
+            pr = state.get("proc")
+            if pr is not None and pr.state() != QProcess.ProcessState.NotRunning:
+                pr.kill()
+
+        dlg.canceled.connect(on_cancel)
+        QTimer.singleShot(0, next_job)
 
     def from_soramado_script(self):
         """そらみ窓の台本（.txt）と録画から、①自動で作る か ②Claude に相談する"""
